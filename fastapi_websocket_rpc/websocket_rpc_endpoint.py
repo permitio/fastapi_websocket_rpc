@@ -94,10 +94,12 @@ class WebsocketRPCEndpoint:
                 logger.info(
                     f"Client disconnected - {websocket.client.port} :: {channel.id}")
                 await self.handle_disconnect(websocket, channel)
-            except:
+            except BaseException as err:
                 # cover cases like - RuntimeError('Cannot call "send" once a close message has been sent.')
-                logger.info(
-                    f"Client connection failed - {websocket.client.port} :: {channel.id}")
+                # Same catch set as a bare `except:`; the cause is named so an
+                # operator can tell a bad password from a dropped socket.
+                logger.warning(
+                    f"Client connection failed - {websocket.client.port} :: {channel.id} - {err!r}")
                 await self.handle_disconnect(websocket, channel)
         except:
             logger.exception(f"Failed to serve - {websocket.client.port}")

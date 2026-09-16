@@ -49,27 +49,28 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket):
         try:
             self._websocket = await asyncio.get_event_loop().run_in_executor(None, websocket.create_connection, uri, **connect_kwargs)
         # See https://websocket-client.readthedocs.io/en/latest/exceptions.html
-        except websocket._exceptions.WebSocketAddressException:
-            logger.info("websocket address info cannot be found")
+        # A failed connect is re-raised for the retry wrapper, and this is the
+        # only place it is logged, so it must be visible above INFO.
+        except websocket._exceptions.WebSocketAddressException as err:
+            logger.warning("websocket address info cannot be found - %s", err)
             raise
-        except websocket._exceptions.WebSocketBadStatusException:
-            logger.info("bad handshake status code")
+        except websocket._exceptions.WebSocketBadStatusException as err:
+            logger.warning("bad handshake status code - %s", err)
             raise
-        except websocket._exceptions.WebSocketConnectionClosedException:
-            logger.info("remote host closed the connection or some network error happened")
+        except websocket._exceptions.WebSocketConnectionClosedException as err:
+            logger.warning("remote host closed the connection or some network error happened - %s", err)
             raise
-        except websocket._exceptions.WebSocketPayloadException:
-            logger.info(
-                f"WebSocket payload is invalid")
+        except websocket._exceptions.WebSocketPayloadException as err:
+            logger.warning("WebSocket payload is invalid - %s", err)
             raise
-        except websocket._exceptions.WebSocketProtocolException:
-            logger.info(f"WebSocket protocol is invalid")
+        except websocket._exceptions.WebSocketProtocolException as err:
+            logger.warning("WebSocket protocol is invalid - %s", err)
             raise
-        except websocket._exceptions.WebSocketProxyException:
-            logger.info(f"proxy error occurred")
+        except websocket._exceptions.WebSocketProxyException as err:
+            logger.warning("proxy error occurred - %s", err)
             raise
         except OSError as err:
-            logger.info("RPC Connection failed - %s", err)
+            logger.warning("RPC Connection failed - %s", err)
             raise
         except Exception as err:
             logger.exception("RPC Error")
@@ -117,24 +118,26 @@ class WebSocketsClientHandler(SimpleWebSocket):
     async def connect(self, uri: str, **connect_kwargs):
         try:
             self._websocket = await websockets.connect(uri, **connect_kwargs)
-        except ConnectionRefusedError:
-            logger.info("RPC connection was refused by server")
+        # A failed connect is re-raised for the retry wrapper, and this is the
+        # only place it is logged, so it must be visible above INFO.
+        except ConnectionRefusedError as err:
+            logger.warning("RPC connection was refused by server - %s", err)
             raise
-        except websockets.ConnectionClosedError:
-            logger.info("RPC connection lost")
+        except websockets.ConnectionClosedError as err:
+            logger.warning("RPC connection lost - %s", err)
             raise
-        except websockets.ConnectionClosedOK:
-            logger.info("RPC connection closed")
+        except websockets.ConnectionClosedOK as err:
+            logger.warning("RPC connection closed - %s", err)
             raise
         except websockets.InvalidStatusCode as err:
-            logger.info(
+            logger.warning(
                 f"RPC Websocket failed - with invalid status code {err.status_code}")
             raise
         except websockets.WebSocketException as err:
-            logger.info(f"RPC Websocket failed - with {err}")
+            logger.warning(f"RPC Websocket failed - with {err}")
             raise
         except OSError as err:
-            logger.info("RPC Connection failed - %s", err)
+            logger.warning("RPC Connection failed - %s", err)
             raise
         except Exception as err:
             logger.exception("RPC Error")
