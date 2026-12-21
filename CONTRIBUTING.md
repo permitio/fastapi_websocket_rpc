@@ -8,13 +8,16 @@ Please follow the [code of conduct](CODE_OF_CONDUCT.md).
 
 Use Python 3.13 for local development and the uv version pinned in [pyproject.toml](pyproject.toml).
 The package supports Python 3.11 and later. Use the Node.js and pnpm versions in
-[the workflow manifest](.github/scripts/package.json) to check the automation. The
+[the workflow manifest](package.json) to check the automation. The
 workflow tests also use Bash, Git, jq and OpenSSL.
+
+Keep the private manifest and lockfile at the root so Dependabot can open npm updates.
+Upgrade the Node.js runtime and the major version of `@types/node` together.
 
 ```sh
 uv sync --locked --all-extras
-pnpm --dir .github/scripts audit --audit-level=moderate
-pnpm --dir .github/scripts install --frozen-lockfile --ignore-scripts
+pnpm audit --audit-level=moderate
+pnpm install --frozen-lockfile --ignore-scripts
 uv run --locked --all-extras prek install
 ```
 
@@ -27,7 +30,7 @@ or external WebSocket service are required.
 uv run --locked --all-extras pytest -q
 uv run --locked --all-extras coverage run -m pytest -q
 uv run --locked --all-extras coverage report
-pnpm --dir .github/scripts run test
+pnpm run test
 ```
 
 To try the library interactively, run `uv run --locked --all-extras python
@@ -40,7 +43,7 @@ python examples/simple_client_example.py` in a second terminal. Stop the server 
 uv run --locked --all-extras ruff format
 uv run --locked --all-extras ruff check
 uv run --locked --all-extras ty check
-pnpm --dir .github/scripts run check
+pnpm run check
 uv run --locked --all-extras prek run --all-files
 uv build --no-sources
 ```

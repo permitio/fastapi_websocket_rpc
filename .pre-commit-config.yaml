@@ -28,9 +28,15 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: workflow-lock
+        name: Check the workflow lockfile
+        entry: pnpm install --offline --frozen-lockfile --ignore-scripts --lockfile-only
+        language: system
+        pass_filenames: false
+        files: '^(package\.json|pnpm-(lock|workspace)\.yaml)$'
       - id: workflow-scripts
         name: Check workflow scripts
-        entry: pnpm --dir .github/scripts run check
+        entry: pnpm run check
         language: system
         pass_filenames: false
         always_run: true

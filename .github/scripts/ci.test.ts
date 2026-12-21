@@ -45,6 +45,25 @@ const ci = workflow('tests');
 const validation = workflow('validate');
 const release = workflow('release');
 
+test('Dependabot can update workflow tools and keeps Node types on the CI major', () => {
+  const { updates } = parse(readFileSync('.github/dependabot.yml', 'utf8')) as {
+    updates: { 'package-ecosystem': string; directory: string; ignore?: unknown[] }[];
+  };
+  const npm = updates.find((entry) => entry['package-ecosystem'] === 'npm');
+  assert.equal(npm?.directory, '/');
+  assert.deepEqual(npm.ignore, [
+    { 'dependency-name': '@types/node', 'update-types': ['version-update:semver-major'] },
+  ]);
+  const manifest = JSON.parse(readFileSync('package.json', 'utf8')) as {
+    private: boolean;
+    engines: { node: string };
+    devDependencies: { '@types/node': string };
+  };
+  assert.equal(manifest.private, true);
+  const types = manifest.devDependencies['@types/node'];
+  assert.equal(types.split('.')[0], manifest.engines.node.split('.')[0]);
+});
+
 test('CI runs on all PRs and checks every job that can run on them', () => {
   assert.equal(ci.on.pull_request, null);
   assert.deepEqual(ci.on.push.branches, ['master']);
@@ -256,7 +275,7 @@ test('Trivy distinguishes findings and incomplete scans from clean runs', (conte
   };
   const trees = [
     { Type: 'uv', Target: 'uv.lock', Packages: [{ Name: 'pytest' }, { Name: 'fastapi' }] },
-    { Type: 'pnpm', Target: '.github/scripts/pnpm-lock.yaml', Packages: [{ Name: 'typescript' }] },
+    { Type: 'pnpm', Target: 'pnpm-lock.yaml', Packages: [{ Name: 'typescript' }] },
     ...['highest', 'lowest-direct'].map((name) => ({
       Type: 'pip',
       Target: `${name}/requirements.txt`,

@@ -17,7 +17,12 @@ updates:
         applies-to: security-updates
         patterns: ['*']
   - package-ecosystem: npm
-    directory: /.github/scripts
+    # Dependabot rejects npm changes under .github/ when opening a pull request.
+    directory: /
+    # Upgrade the runtime and Node types together.
+    ignore:
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
     schedule: { interval: weekly, day: monday }
     cooldown: { default-days: 7, semver-major-days: 14 }
     open-pull-requests-limit: 5

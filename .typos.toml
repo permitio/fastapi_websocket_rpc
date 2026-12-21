@@ -1,5 +1,5 @@
 [files]
-extend-exclude = ["uv.lock", ".github/scripts/pnpm-lock.yaml"]
+extend-exclude = ["uv.lock", "pnpm-lock.yaml"]
 
 [default.extend-identifiers]
 # Existing public retry helper imported by consumers.
