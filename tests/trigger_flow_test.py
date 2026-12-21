@@ -1,124 +1,44 @@
-"""
- Test for the classic design pattern - where a client registers on the server to receive future events
-"""
+from __future__ import annotations
 
-import os
-import sys
-
-from fastapi_websocket_rpc.utils import gen_uid
-from fastapi_websocket_rpc.websocket_rpc_endpoint import WebsocketRPCEndpoint
-from fastapi_websocket_rpc.websocket_rpc_client import WebSocketRpcClient
-from fastapi_websocket_rpc.rpc_methods import RpcMethodsBase
-from fastapi import (APIRouter, FastAPI,
-                     WebSocket)
-import uvicorn
-import pytest
-from multiprocessing import Process
 import asyncio
+from typing import TYPE_CHECKING
+
+import pytest
+from fastapi import FastAPI
+
+from fastapi_websocket_rpc import RpcMethodsBase, WebSocketRpcClient, WebsocketRPCEndpoint
+
+if TYPE_CHECKING:
+    from fastapi_websocket_rpc import RpcChannel
+    from tests.conftest import Server
 
 
+@pytest.mark.parametrize("on_connect", [True, False])
+async def test_callback_flow(run_server: Server, *, on_connect: bool) -> None:
+    woke_up = asyncio.get_running_loop().create_future()
 
-# Configurable
-PORT = int(os.environ.get("PORT") or "9000")
-# Random ID
-CLIENT_ID = gen_uid()
-uri = f"ws://localhost:{PORT}/ws/{CLIENT_ID}"
-MESSAGE = "Good morning!"
+    class ServerMethods(RpcMethodsBase):
+        async def register_wake_up_call(self, name: str) -> None:
+            await self.channel.other.wake_up(message="wake up", name=name)
 
+    class ClientMethods(RpcMethodsBase):
+        async def wake_up(self, message: str, name: str) -> None:
+            woke_up.set_result((message, name))
 
-############################ Server ############################
+    async def register(channel: RpcChannel) -> None:
+        await channel.other.register_wake_up_call(name="client")
 
-class ServerMethods(RpcMethodsBase):
-
-    async def register_wake_up_call(self, time_delta: float, name: str) -> str:
-        async def wake_up_call():
-            await asyncio.sleep(time_delta)
-            await self.channel.other.wake_up(message=MESSAGE, name=name)
-        asyncio.create_task(wake_up_call())
-        return True
-
-
-def setup_server():
     app = FastAPI()
-    router = APIRouter()
-    # expose server methods
-    endpoint = WebsocketRPCEndpoint(ServerMethods())
-    # init the endpoint
-
-    @router.websocket("/ws/{client_id}")
-    async def websocket_rpc_endpoint(websocket: WebSocket, client_id: str):
-        await endpoint.main_loop(websocket, client_id)
-
-    app.include_router(router)
-    uvicorn.run(app, port=PORT)
-
-
-@pytest.fixture()
-def server():
-    # Run the server as a separate process
-    proc = Process(target=setup_server, args=(), daemon=True)
-    proc.start()
-    yield proc
-    proc.kill()  # Cleanup after test
-
-
-############################ Client ############################
-
-
-class ClientMethods(RpcMethodsBase):
-
-    def __init__(self):
-        super().__init__()
-        self.woke_up_event = asyncio.Event()
-        self.message = None
-        self.name = None
-
-    async def wake_up(self, message=None, name=None):
-        self.message = message
-        self.name = name
-        # signal wake-up
-        self.woke_up_event.set()
-
-@pytest.mark.asyncio
-async def test_trigger_flow(server):
-    """
-    test cascading async trigger flow from client to sever and back
-    Request the server to call us back later
-    """
-    async with WebSocketRpcClient(uri,
-                                  ClientMethods(),
-                                  default_response_timeout=4) as client:
-        time_delta = 0.5
-        name = "Logan Nine Fingers"
-        # Ask for a wake up call
-        await client.other.register_wake_up_call(time_delta=time_delta, name=name)
-        # Wait for our wake-up call (or fail on timeout)
-        await asyncio.wait_for(client.methods.woke_up_event.wait(), 5)
-        # Note: each channel has its own copy of the methods object
-        assert client.channel.methods.name == name
-        assert client.channel.methods.message == MESSAGE
-
-
-@pytest.mark.asyncio
-async def test_on_connect_trigger(server):
-    """
-    test cascading async trigger flow from client to sever and back staring with on_connect callback
-    """
-    time_delta = 0.5
-    name = "Logan Nine Fingers"
-
-    async def on_connect(channel):
-        # Ask for a wake up call
-        await channel.other.register_wake_up_call(time_delta=time_delta, name=name)
-        # Wait for our wake-up call (or fail on timeout)
-
-
-    async with WebSocketRpcClient(uri,
-                                  ClientMethods(),
-                                  on_connect=[on_connect],
-                                  default_response_timeout=4) as client:
-        await asyncio.wait_for(client.methods.woke_up_event.wait(), 5)
-        # Note: each channel has its own copy of the methods object
-        assert client.channel.methods.name == name
-        assert client.channel.methods.message == MESSAGE
-
+    WebsocketRPCEndpoint(ServerMethods()).register_route(app)
+    async with (
+        run_server(app) as uri,
+        WebSocketRpcClient(
+            uri,
+            ClientMethods(),
+            retry_config=False,
+            on_connect=[register] if on_connect else None,
+        ) as client,
+    ):
+        if not on_connect:
+            await register(client.channel)
+        assert await asyncio.wait_for(woke_up, 3) == ("wake up", "client")

@@ -1,0 +1,70 @@
+# Contributing
+
+For a bug report, include the package and Python versions, transport, a small reproducer
+and the behavior you expected. Report vulnerabilities [privately](SECURITY.md).
+Please follow the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Set up a checkout
+
+Use Python 3.13 for local development and the uv version pinned in [pyproject.toml](pyproject.toml).
+The package supports Python 3.11 and later. Use the Node.js and pnpm versions in
+[the workflow manifest](.github/scripts/package.json) to check the automation. The
+workflow tests also use Bash, Git, jq and OpenSSL.
+
+```sh
+uv sync --locked --all-extras
+pnpm --dir .github/scripts audit --audit-level=moderate
+pnpm --dir .github/scripts install --frozen-lockfile --ignore-scripts
+uv run --locked --all-extras prek install
+```
+
+## Run the tests
+
+Run these commands from the repository root. Tests use local connections. No credentials
+or external WebSocket service are required.
+
+```sh
+uv run --locked --all-extras pytest -q
+uv run --locked --all-extras coverage run -m pytest -q
+uv run --locked --all-extras coverage report
+pnpm --dir .github/scripts run test
+```
+
+To try the library interactively, run `uv run --locked --all-extras python
+examples/simple_server_example.py` in one terminal. Run `uv run --locked --all-extras
+python examples/simple_client_example.py` in a second terminal. Stop the server with Ctrl+C.
+
+## Check a change
+
+```sh
+uv run --locked --all-extras ruff format
+uv run --locked --all-extras ruff check
+uv run --locked --all-extras ty check
+pnpm --dir .github/scripts run check
+uv run --locked --all-extras prek run --all-files
+uv build --no-sources
+```
+
+Use `uv lock` after editing dependencies. Include the updated lockfile and explain any
+change to supported Python or dependency versions. To audit the locked Python packages,
+run `bash .github/scripts/audit.sh .venv/python-audit.json`. CI also checks both
+lockfiles and fresh installations at the lowest direct and highest compatible versions.
+
+Run `node .github/scripts/slack-previews.ts` to render fixture messages locally. The
+previews use a fake transport. Keep generated JSON out of commits.
+
+Open a pull request against `master`. Include a regression test for a bug fix and
+mention any change in the RPC message format, callbacks, timeouts or public API.
+
+## Publishing
+
+Merging a pull request does not publish a package. Maintainers publish a stable
+GitHub release from a merged commit after the package version and release tag agree
+(`X.Y.Z` or `vX.Y.Z`). The [release workflow](.github/workflows/release.yml) runs the
+validation jobs and checks the wheel and source archive before upload.
+
+The PyPI project needs a trusted publisher for `permitio/fastapi_websocket_rpc`,
+workflow `release.yml`, environment `pypi`. The publish job uses GitHub OIDC and
+attests the artifacts. The verification job compares both PyPI downloads with the
+tested artifacts and verifies their provenance and software bill of materials.
+If verification fails, check the published files before attempting another upload.

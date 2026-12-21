@@ -1,413 +1,307 @@
+from __future__ import annotations
+
 import asyncio
-import logging
-from typing import Coroutine, Dict, List, Type
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
-from tenacity import retry, RetryCallState, wait
-from tenacity.retry import retry_if_exception
+from tenacity import AsyncRetrying, retry_if_exception, wait_random_exponential
+from typing_extensions import override
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import ConnectionClosed
 
-from .rpc_methods import PING_RESPONSE, RpcMethodsBase
-from .rpc_channel import RpcChannel, OnConnectCallback, OnDisconnectCallback
-from .logger import get_logger
-from .simplewebsocket import SimpleWebSocket, JsonSerializingWebSocket
+from fastapi_websocket_rpc.logger import get_logger
+from fastapi_websocket_rpc.rpc_channel import (
+    DEFAULT_TIMEOUT,
+    OnConnectCallback,
+    OnDisconnectCallback,
+    OnErrorCallback,
+    RpcCaller,
+    RpcChannel,
+    Timeout,
+)
+from fastapi_websocket_rpc.rpc_methods import PING_RESPONSE, RpcMethodsBase
+from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket, SimpleWebSocket
 
-logger = get_logger("RPC_CLIENT")
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
 
-try:
-    import websockets
-except ImportError:
-    websockets = None
-
-try:
     import websocket
-except ImportError:
-    # Websocket-client optional module is not installed.
-    websocket = None
 
-class ProxyEnabledWebSocketClientHandler(SimpleWebSocket):
-    """
-    Handler that use https://websocket-client.readthedocs.io/en/latest module.
-    This implementation supports HTTP proxy, though HTTP_PROXY and HTTPS_PROXY environment variable.
-    This is not documented, but in code, see https://github.com/websocket-client/websocket-client/blob/master/websocket/_url.py#L163
-    The module is not written as coroutine: https://websocket-client.readthedocs.io/en/latest/threading.html#asyncio-library-usage, so 
-    as a workaround, the send/recv are called in "run_in_executor" method.
-    TODO: remove this implementation after https://github.com/python-websockets/websockets/issues/364 is fixed and use WebSocketsClientHandler instead.
+    from fastapi_websocket_rpc.schemas import RpcMessage, RpcResponse
+    from fastapi_websocket_rpc.simplewebsocket import Frame, Transport
 
-    Note: the connect timeout, if not specified, is the default socket connect timeout, which could be around 2min, so a bit longer than WebSocketsClientHandler.
-    """
-    def __init__(self):
-        if websocket is None:
-            raise RuntimeError("Proxy handler requires websocket-client library")
-        self._websocket = None
 
-    """
-    Args:
-        **kwargs: Additional args passed to connect
-            https://websocket-client.readthedocs.io/en/latest/examples.html#connection-options
-            https://websocket-client.readthedocs.io/en/latest/core.html#websocket._core.WebSocket.connect
-    """
-    async def connect(self, uri: str, **connect_kwargs):
+def _status_code(error: BaseException) -> int | None:
+    status = getattr(getattr(error, "response", error), "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+def _warn_connection_failure(error: Exception) -> None:
+    # Exception text may contain the URL, credentials or handshake response body.
+    reason = type(error).__name__
+    if (status := _status_code(error)) is not None:
+        reason += f", HTTP {status}"
+    elif isinstance(error, OSError) and error.errno is not None:
+        reason += f", errno {error.errno}"
+    get_logger("RPC_CLIENT").warning(f"RPC connection failed ({reason})")
+
+
+class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
+    """Run the optional synchronous websocket-client transport off the event loop."""
+
+    def __init__(self) -> None:
         try:
-            self._websocket = await asyncio.get_event_loop().run_in_executor(None, websocket.create_connection, uri, **connect_kwargs)
-        # See https://websocket-client.readthedocs.io/en/latest/exceptions.html
-        except websocket._exceptions.WebSocketAddressException:
-            logger.info("websocket address info cannot be found")
-            raise
-        except websocket._exceptions.WebSocketBadStatusException:
-            logger.info("bad handshake status code")
-            raise
-        except websocket._exceptions.WebSocketConnectionClosedException:
-            logger.info("remote host closed the connection or some network error happened")
-            raise
-        except websocket._exceptions.WebSocketPayloadException:
-            logger.info(
-                f"WebSocket payload is invalid")
-            raise
-        except websocket._exceptions.WebSocketProtocolException:
-            logger.info(f"WebSocket protocol is invalid")
-            raise
-        except websocket._exceptions.WebSocketProxyException:
-            logger.info(f"proxy error occurred")
-            raise
-        except OSError as err:
-            logger.info("RPC Connection failed - %s", err)
-            raise
-        except Exception as err:
-            logger.exception("RPC Error")
-            raise
+            import websocket  # noqa: PLC0415 - loaded only for this optional transport.
+        except ImportError as error:
+            raise RuntimeError(
+                "Install fastapi-websocket-rpc[websocket-client] for this handler."
+            ) from error
+        self._client = websocket
+        self._websocket: websocket.WebSocket | None = None
 
-    async def send(self, msg):
+    @property
+    def _connection(self) -> websocket.WebSocket:
         if self._websocket is None:
-            # connect must be called before.
-            logging.error("Websocket connect() must be called before.")
-        await asyncio.get_event_loop().run_in_executor(None, self._websocket.send, msg)
+            raise RuntimeError("Call connect() before using this WebSocket.")
+        return self._websocket
 
-    async def recv(self):
-        if self._websocket is None:
-            # connect must be called before.
-            logging.error("Websocket connect() must be called before.")
+    @override
+    async def connect(self, uri: str, **connect_kwargs: Any) -> None:
+        """Open a connection with websocket-client options."""
         try:
-            msg = await asyncio.get_event_loop().run_in_executor(None, self._websocket.recv)
-        except websocket._exceptions.WebSocketConnectionClosedException as err:
-            logger.debug("Connection closed.", exc_info=True)
-            # websocket.WebSocketConnectionClosedException means remote host closed the connection or some network error happened
-            # Returning None to ensure we get out of the loop, with no Exception.
+            self._websocket = await asyncio.to_thread(
+                self._client.create_connection, uri, **connect_kwargs
+            )
+        except Exception as error:
+            _warn_connection_failure(error)
+            raise
+
+    @override
+    async def send(self, msg: Frame) -> None:
+        """Send one text or binary frame."""
+        if isinstance(msg, bytes):
+            await asyncio.to_thread(self._connection.send_binary, msg)
+        else:
+            await asyncio.to_thread(self._connection.send, msg)
+
+    @override
+    async def recv(self) -> Frame | None:
+        """Read one frame or return None on peer closure."""
+        try:
+            frame = await asyncio.to_thread(self._connection.recv)
+        except self._client.WebSocketConnectionClosedException:
             return None
-        return msg
+        return frame or None
 
-    async def close(self, code: int = 1000):
+    @override
+    async def close(self, code: int = 1000) -> None:
+        """Close the optional synchronous client off the event loop."""
         if self._websocket is not None:
-            # Case opened, we have something to close.
-            await asyncio.get_event_loop().run_in_executor(None, self._websocket.close, code)
+            await asyncio.to_thread(self._websocket.close, code)
 
-class WebSocketsClientHandler(SimpleWebSocket):
-    """
-    Handler that use https://websockets.readthedocs.io/en/stable module.
-    This implementation does not support HTTP proxy (see https://github.com/python-websockets/websockets/issues/364).
-    """
-    def __init__(self):
-        if websockets is None:
-            raise RuntimeError("Default handler requires websockets library")
-        self._websocket = None
 
-    """
-    Args:
-        **kwargs: Additional args passed to connect
-            https://websockets.readthedocs.io/en/stable/reference/asyncio/client.html#opening-a-connection
-    """
-    async def connect(self, uri: str, **connect_kwargs):
-        try:
-            self._websocket = await websockets.connect(uri, **connect_kwargs)
-        except ConnectionRefusedError:
-            logger.info("RPC connection was refused by server")
-            raise
-        except websockets.ConnectionClosedError:
-            logger.info("RPC connection lost")
-            raise
-        except websockets.ConnectionClosedOK:
-            logger.info("RPC connection closed")
-            raise
-        except websockets.InvalidStatusCode as err:
-            logger.info(
-                f"RPC Websocket failed - with invalid status code {err.status_code}")
-            raise
-        except websockets.WebSocketException as err:
-            logger.info(f"RPC Websocket failed - with {err}")
-            raise
-        except OSError as err:
-            logger.info("RPC Connection failed - %s", err)
-            raise
-        except Exception as err:
-            logger.exception("RPC Error")
-            raise
+class WebSocketsClientHandler(SimpleWebSocket["Frame", "Frame"]):
+    """Default asyncio transport based on websockets."""
 
-    async def send(self, msg):
+    def __init__(self) -> None:
+        self._websocket: ClientConnection | None = None
+
+    @property
+    def _connection(self) -> ClientConnection:
         if self._websocket is None:
-            # connect must be called before.
-            logging.error("Websocket connect() must be called before.")
-        await self._websocket.send(msg)
+            raise RuntimeError("Call connect() before using this WebSocket.")
+        return self._websocket
 
-    async def recv(self):
-        if self._websocket is None:
-            # connect must be called before.
-            logging.error("Websocket connect() must be called before.")
+    @override
+    async def connect(self, uri: str, **connect_kwargs: Any) -> None:
+        """Open an asyncio WebSocket connection."""
         try:
-            msg = await self._websocket.recv()
-        except websockets.exceptions.ConnectionClosed:
-            logger.debug("Connection closed.", exc_info=True)
+            self._websocket = await connect(uri, **connect_kwargs)
+        except Exception as error:
+            _warn_connection_failure(error)
+            raise
+
+    @override
+    async def send(self, msg: Frame) -> None:
+        """Send one text or binary frame."""
+        await self._connection.send(msg)
+
+    @override
+    async def recv(self) -> Frame | None:
+        """Read one frame or return None on peer closure."""
+        try:
+            return await self._connection.recv()
+        except ConnectionClosed:
             return None
-        return msg
 
-    async def close(self, code: int = 1000):
+    @override
+    async def close(self, code: int = 1000) -> None:
+        """Close the connection if it was opened."""
         if self._websocket is not None:
-            # Case opened, we have something to close.
             await self._websocket.close(code)
 
 
-def isNotForbbiden(value) -> bool:
-    """
-    Returns:
-        bool: Returns True as long as the given exception value doesn't hold HTTP status codes 401 or 403
-    """
-    value = getattr(value, "response", value)  # `websockets.InvalidStatus` exception contains a status code inside the `response` property
-    return not (hasattr(value, "status_code") and value.status_code in (401, 403))
+def isNotForbbiden(value: BaseException) -> bool:
+    """Retry connection failures except HTTP 401 and 403 responses."""
+    return _status_code(value) not in {401, 403}
 
 
 class WebSocketRpcClient:
-    """
-    RPC-client to connect to an WebsocketRPCEndpoint
-    Can call methods exposed by server
-    Exposes methods that the server can call
-    """
+    """Connect to an RPC endpoint and optionally expose local methods to the peer."""
 
-    def logerror(retry_state: RetryCallState):
-        logger.exception(retry_state.outcome.exception())
-
-    DEFAULT_RETRY_CONFIG = {
-        'wait': wait.wait_random_exponential(min=0.1, max=120),
-        'retry': retry_if_exception(isNotForbbiden),
-        'reraise': True,
-        "retry_error_callback": logerror
+    DEFAULT_RETRY_CONFIG: ClassVar[dict[str, Any]] = {
+        "wait": wait_random_exponential(min=0.1, max=120),
+        "retry": retry_if_exception(isNotForbbiden),
+        "reraise": True,
     }
-
-    # RPC ping check on successful Websocket connection
-    # @see wait_on_rpc_ready
-    # interval to try RPC-pinging the sever (Seconds)
     WAIT_FOR_INITIAL_CONNECTION = 1
-    # How many times to try re-pinging before rejecting the entire connection
     MAX_CONNECTION_ATTEMPTS = 5
 
-    def __init__(self, uri: str, methods: RpcMethodsBase = None,
-                 retry_config=None,
-                 default_response_timeout: float = None,
-                 on_connect: List[OnConnectCallback] = None,
-                 on_disconnect: List[OnDisconnectCallback] = None,
-                 keep_alive: float = 0,
-                 serializing_socket_cls: Type[SimpleWebSocket] = JsonSerializingWebSocket,
-                 websocket_client_handler_cls: Type[SimpleWebSocket] = WebSocketsClientHandler,
-                 **kwargs):
-        """
-        Args:
-            uri (str): server uri to connect to (e.g. 'http://localhost/ws/client1')
-            methods (RpcMethodsBase): RPC methods to expose to the server
-            retry_config (dict): Tenacity.retry config (@see https://tenacity.readthedocs.io/en/latest/api.html#retry-main-api)
-            default_response_timeout (float): default time in seconds
-            on_connect (List[Coroutine]): callbacks on connection being established (each callback is called with the channel)
-                                          @note exceptions thrown in on_connect callbacks propagate to the client and will cause connection restart!
-            on_disconnect (List[Coroutine]): callbacks on connection termination (each callback is called with the channel)
-            keep_alive(float): interval in seconds to send a keep-alive ping, Defaults to 0, which means keep alive is disabled.
-
-            **kwargs: Additional args passed to connect, depends on websocket_client_handler_cls
-
-
-            usage:
-                async with  WebSocketRpcClient(uri, RpcUtilityMethods()) as client:
-                response = await client.call("echo", {'text': "Hello World!"})
-                print (response)
-        """
+    def __init__(
+        self,
+        uri: str,
+        methods: RpcMethodsBase | None = None,
+        retry_config: dict[str, Any] | Literal[False] | None = None,
+        default_response_timeout: float | None = None,
+        on_connect: Iterable[OnConnectCallback] | None = None,
+        *,
+        on_disconnect: Iterable[OnDisconnectCallback] | None = None,
+        on_error: Iterable[OnErrorCallback] | None = None,
+        keep_alive: float = 0,
+        serializing_socket_cls: Callable[
+            [Transport], SimpleWebSocket[RpcMessage, object]
+        ] = JsonSerializingWebSocket,
+        websocket_client_handler_cls: Callable[[], Transport] = WebSocketsClientHandler,
+        **kwargs: Any,
+    ) -> None:
         self.methods = methods or RpcMethodsBase()
         self.connect_kwargs = kwargs
-        # Websocket object
-        self.ws = None
-        # URI to connect on
         self.uri = uri
-        # Pending requests - id mapped to async-event
-        self.requests: Dict[str, asyncio.Event] = {}
-        # Received responses
-        self.responses = {}
-        # Read worker
-        self._read_task = None
-        # Keep alive (Ping/Pong) task
-        self._keep_alive_task = None
+        self._read_task: asyncio.Task[None] | None = None
+        self._keep_alive_task: asyncio.Task[None] | None = None
         self._keep_alive_interval = keep_alive
-        # defaults
         self.default_response_timeout = default_response_timeout
-        # RPC channel
-        self.channel = None
         self.retry_config = retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
-        # Event handlers
         self._on_disconnect = on_disconnect
         self._on_connect = on_connect
-        # serialization
+        self._on_error = on_error
         self._serializing_socket_cls = serializing_socket_cls
-        # websocket client implementation
         self._websocket_client_handler_cls = websocket_client_handler_cls
+        self.ws: SimpleWebSocket[RpcMessage, object] | None = None
+        self._channel: RpcChannel | None = None
 
-    async def __connect__(self):
-        logger.info(f"Trying server - {self.uri}")
-        try:
-            raw_ws = self._websocket_client_handler_cls()
-            # Wrap socket in our serialization class
-            self.ws = self._serializing_socket_cls(raw_ws)
-        except:
-            logger.exception("Class instantiation error.")
-            raise
-        # No try/catch for connect() to avoid double error logging. Any exception from the method must be handled by
-        # itself for logging, then raised and caught outside of connect() (e.g.: for retry purpose).
-        # Start connection 
+    @property
+    def channel(self) -> RpcChannel:
+        """Return the active channel after entering this client's context."""
+        if self._channel is None:
+            raise RuntimeError("Use the RPC client in an async with block before making calls.")
+        return self._channel
+
+    async def __connect__(self) -> Self:
+        self.ws = self._serializing_socket_cls(self._websocket_client_handler_cls())
         await self.ws.connect(self.uri, **self.connect_kwargs)
         try:
-            try:
-                # Init an RPC channel to work on-top of the connection
-                self.channel = RpcChannel(
-                    self.methods, self.ws, default_response_timeout=self.default_response_timeout)
-                # register handlers
-                self.channel.register_connect_handler(self._on_connect)
-                self.channel.register_disconnect_handler(self._on_disconnect)
-                # Start reading incoming RPC calls
-                self._read_task = asyncio.create_task(self.reader())
-                # start keep alive (if enabled i.e. value isn't 0)
-                self._start_keep_alive_task()
-                # Wait for RPC channel on the server to be ready (ping check)
-                await self.wait_on_rpc_ready()
-                # trigger connect handlers
-                await self.channel.on_connect()
-                return self
-            except:
-                # Clean partly initiated state on error
-                if self.ws is not None:
-                    await self.ws.close()
-                if self.channel is not None:
-                    await self.channel.close()
-                self.cancel_tasks()
-                raise
-        except Exception as err:
-            logger.exception("RPC Error")
+            self._channel = RpcChannel(
+                self.methods, self.ws, default_response_timeout=self.default_response_timeout
+            )
+            self.channel.register_connect_handler(self._on_connect)
+            self.channel.register_disconnect_handler(self._on_disconnect)
+            self.channel.register_error_handler(self._on_error)
+            self._read_task = asyncio.create_task(self.reader())
+            await self.wait_on_rpc_ready()
+            self._start_keep_alive_task()
+            await self.channel.on_connect()
+        except BaseException:
+            await self.close()
             raise
+        return self
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> Self:
         if self.retry_config is False:
             return await self.__connect__()
-        else:
-            return await retry(**self.retry_config)(self.__connect__)()
+        return await AsyncRetrying(**self.retry_config)(self.__connect__)
 
-    async def __aexit__(self, *args, **kwargs):
+    async def __aexit__(self, *args: object) -> None:
         await self.close()
 
-    async def close(self):
-        logger.info("Closing RPC client")
-        # Close underlying connection
-        if self.ws is not None:
-            await self.ws.close()
-        # Notify callbacks (but just once)
-        if not self.channel.isClosed():
-            # notify handlers (if any)
-            await self.channel.on_disconnect()
-            await self.channel.close()
-        # Clear tasks
-        self.cancel_tasks()
+    async def close(self) -> None:
+        """Close the transport and stop background work on all exit paths."""
+        try:
+            if self._channel is not None:
+                await self._channel.close()
+            elif self.ws is not None:
+                await self.ws.close()
+        finally:
+            tasks = [
+                task
+                for task in (self._read_task, self._keep_alive_task)
+                if task is not None and task is not asyncio.current_task()
+            ]
+            self.cancel_tasks()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
-    def cancel_tasks(self):
-        # Stop keep alive if enabled
+    def cancel_tasks(self) -> None:
+        """Stop keep-alive and reader tasks."""
         self._cancel_keep_alive_task()
-        # Stop reader - if created
         self.cancel_reader_task()
 
-    def cancel_reader_task(self):
-        if self._read_task is not None:
+    def cancel_reader_task(self) -> None:
+        """Cancel the active reader, if any."""
+        if self._read_task is not None and self._read_task is not asyncio.current_task():
             self._read_task.cancel()
             self._read_task = None
 
-    async def reader(self):
-        """
-        Read responses from socket worker
-        """
+    async def reader(self) -> None:
+        """Read and dispatch RPC calls until the peer disconnects."""
         try:
-            while True:
-                raw_message = await self.ws.recv()
-                if raw_message is None:
-                    # None is a special case where connection is closed.
-                    logger.info("Connection was terminated.")
-                    await self.close()
-                    break
-                else:
-                    await self.channel.on_message(raw_message)
-        # Graceful external termination options
-        # task was canceled
-        except asyncio.CancelledError:
-            pass
-        except Exception as err:
-            logger.exception("RPC Reader task failed")
-            raise
+            await self.channel.serve()
+        finally:
+            self._cancel_keep_alive_task()
+            await self.channel.close()
 
-    async def _keep_alive(self):
-        try:
-            while True:
-                await asyncio.sleep(self._keep_alive_interval)
-                answer = await self.ping()
-                assert answer.result == PING_RESPONSE
-        # Graceful external termination options
-        # task was canceled
-        except asyncio.CancelledError:
-            pass
+    async def _keep_alive(self) -> None:
+        while True:
+            await asyncio.sleep(self._keep_alive_interval)
+            await self.ping()
 
-    async def wait_on_rpc_ready(self):
-        received_response = None
-        attempt_count = 0
-        while received_response is None and attempt_count < self.MAX_CONNECTION_ATTEMPTS:
+    async def wait_on_rpc_ready(self) -> None:
+        """Reject a connected socket that never acknowledges an RPC ping."""
+        for _ in range(self.MAX_CONNECTION_ATTEMPTS):
             try:
-                received_response = await asyncio.wait_for(self.ping(), self.WAIT_FOR_INITIAL_CONNECTION)
-            except asyncio.exceptions.TimeoutError:
-                attempt_count += 1
+                await asyncio.wait_for(self.ping(), self.WAIT_FOR_INITIAL_CONNECTION)
+            except TimeoutError:
+                continue
+            else:
+                return
+        raise TimeoutError("The server did not acknowledge the initial RPC ping.")
 
-    async def ping(self):
-        logger.debug("Pinging server")
-        answer = await self.channel.other._ping_()
+    async def ping(self) -> RpcResponse[Any]:
+        """Send an RPC health check and verify the reply."""
+        answer = await self.channel.call("_ping_")
+        if answer.result != PING_RESPONSE:
+            raise ValueError("The peer returned an invalid RPC ping response.")
         return answer
 
-    def _cancel_keep_alive_task(self):
+    def _cancel_keep_alive_task(self) -> None:
         if self._keep_alive_task is not None:
-            logger.debug("Cancelling keep alive task")
             self._keep_alive_task.cancel()
             self._keep_alive_task = None
 
-    def _start_keep_alive_task(self):
+    def _start_keep_alive_task(self) -> None:
         if self._keep_alive_interval > 0:
-            logger.debug(
-                f"Starting keep alive task interval='{self._keep_alive_interval}' seconds")
             self._keep_alive_task = asyncio.create_task(self._keep_alive())
 
-    async def wait_on_reader(self):
-        """
-        Join on the internal reader task
-        """
-        try:
+    async def wait_on_reader(self) -> None:
+        """Join the internal reader and propagate its errors."""
+        if self._read_task is not None:
             await self._read_task
-        except asyncio.CancelledError:
-            logger.info(f"RPC Reader task was cancelled.")
 
-    async def call(self, name, args={}, timeout=None):
-        """
-        Call a method and wait for a response to be received
-         Args:
-            name (str): name of the method to call on the other side (As defined on the otherside's RpcMethods object)
-            args (dict): keyword arguments to be passed to otherside method
-            timeout (float, optional): See RpcChannel.
-        """
+    async def call(
+        self, name: str, args: dict[str, object] | None = None, timeout: Timeout = DEFAULT_TIMEOUT
+    ) -> RpcResponse[Any]:
+        """Call a method and wait for its response using the configured timeout."""
         return await self.channel.call(name, args, timeout=timeout)
 
     @property
-    def other(self):
-        """
-        Proxy object to call methods on the other side
-        """
+    def other(self) -> RpcCaller:
+        """Expose remote methods as awaitable calls."""
         return self.channel.other

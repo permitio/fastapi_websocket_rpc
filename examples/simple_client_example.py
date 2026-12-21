@@ -1,18 +1,13 @@
 import asyncio
-from fastapi_websocket_rpc import RpcMethodsBase, WebSocketRpcClient
 
-PORT = 9000
+from fastapi_websocket_rpc import WebSocketRpcClient
 
-async def run_client(uri):
-    async with WebSocketRpcClient(uri, RpcMethodsBase()) as client:
-        # call concat on the other side
+
+async def run_client(uri: str) -> None:
+    async with WebSocketRpcClient(uri) as client:
         response = await client.other.concat(a="hello", b=" world")
-        # print result
-        print(response.result)  # will print "hello world"
+        print(response.result)
 
 
 if __name__ == "__main__":
-    # run the client until it completes interaction with server
-    asyncio.get_event_loop().run_until_complete(
-        run_client(f"ws://localhost:{PORT}/ws")
-    )
+    asyncio.run(run_client("ws://127.0.0.1:9000/ws"))

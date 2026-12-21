@@ -1,0 +1,119 @@
+[build-system]
+requires = ["uv_build==0.13.15"]
+build-backend = "uv_build"
+
+[project]
+name = "fastapi-websocket-rpc"
+version = "0.1.28"
+authors = [{ name = "Permit.io", email = "support@permit.io" }]
+maintainers = [{ name = "Permit.io", email = "support@permit.io" }]
+description = "Bidirectional JSON RPC channels over WebSockets and FastAPI"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+]
+dependencies = [
+    "fastapi>=0.168.1,<1",
+    "pydantic>=2.14.4,<3",
+    "tenacity>=9.2.1,<10",
+    "typing-extensions>=4.16.0,<5",
+    "websockets>=17.4,<18",
+]
+
+[project.urls]
+Repository = "https://github.com/permitio/fastapi_websocket_rpc"
+
+[project.optional-dependencies]
+loguru = ["loguru>=0.8.0,<1"]
+websocket-client = ["websocket-client>=1.9.2,<2"]
+
+[dependency-groups]
+dev = [
+    "coverage==7.18.0",
+    "pip-audit==2.10.1",
+    "prek==0.6.1",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "pytest-timeout==2.4.0",
+    "ruff==0.17.7",
+    "ty==1.4.0",
+    "uv==0.13.15",
+    "uvicorn==0.57.0",
+]
+
+[tool.uv]
+required-version = ">=0.13.4"
+exclude-newer = "7 days"
+
+[tool.uv.build-backend]
+module-root = ""
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "CPY001", # The distribution ships the copyright notice in LICENSE.
+    "COM812", "ISC001", # Ruff's formatter owns commas and adjacent literals.
+    "D100", "D104", "D105", "D107", # Public classes and methods document the API.
+    "D203", "D213", # Use Google docstring style.
+    "EM101", "EM102", "TRY003", # Keep exception messages with the raise site.
+]
+
+[tool.ruff.lint.flake8-annotations]
+allow-star-arg-any = true # Forward transport and model-specific kwargs unchanged.
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.per-file-ignores]
+"fastapi_websocket_rpc/rpc_channel.py" = [
+    "N801", "N802", "N818", # Preserve public sentinel, method and exception names.
+    "FBT001", "FBT002", # sync_channel_id is already accepted by position.
+    "ASYNC109", # Call-level timeouts are part of the public API.
+]
+"fastapi_websocket_rpc/websocket_rpc_client.py" = [
+    "N802", # Preserve the public retry predicate.
+    "PLR0913", # Constructor options select transports and callback hooks.
+    "ASYNC109", # The client forwards per-call timeout overrides.
+]
+"fastapi_websocket_rpc/websocket_rpc_endpoint.py" = [
+    "PLR0913", # Constructor options select transports and callback hooks.
+]
+"fastapi_websocket_rpc/utils.py" = [
+    "FBT001", "FBT002", # Existing public case conversion takes a positional lower flag.
+]
+"tests/**/*.py" = [
+    "S101", # pytest rewrites assertions.
+    "D", # Test names describe the behavior.
+    "PLR2004", # Assert wire values directly.
+]
+"examples/**/*.py" = ["T201", "D"] # Executable snippets print their results.
+
+[tool.ty.rules]
+all = "error"
+
+[tool.ty.terminal]
+error-on-warning = true
+
+[tool.pytest]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "fixture-scope"
+filterwarnings = ["error"]
+strict = true
+timeout = "20"
+
+[tool.coverage.run]
+branch = true
+source = ["fastapi_websocket_rpc"]
