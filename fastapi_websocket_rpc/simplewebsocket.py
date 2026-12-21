@@ -1,54 +1,71 @@
+from __future__ import annotations
+
 import json
 from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
-from .utils import pydantic_serialize
+from typing_extensions import override
+
+if TYPE_CHECKING:
+    from fastapi_websocket_rpc.schemas import RpcMessage
+
+Outgoing = TypeVar("Outgoing")
+Incoming = TypeVar("Incoming")
 
 
-class SimpleWebSocket(ABC):
-    """
-    Abstract base class for all websocket related wrappers.
-    """
-
-    @abstractmethod
-    def connect(self, uri: str, **connect_kwargs):
-        pass
-
-    @abstractmethod
-    def send(self, msg):
-        pass
-
-    # If return None, then it means Connection is closed, and we stop receiving and close.
-    @abstractmethod
-    def recv(self):
-        pass
+class SimpleWebSocket(ABC, Generic[Outgoing, Incoming]):
+    """Minimal socket interface used by the RPC channel and transports."""
 
     @abstractmethod
-    def close(self, code: int = 1000):
-        pass
+    async def connect(self, uri: str, **connect_kwargs: Any) -> None:
+        """Open the transport with the supplied connection options."""
+
+    @abstractmethod
+    async def send(self, msg: Outgoing) -> None:
+        """Send one message."""
+
+    @abstractmethod
+    async def recv(self) -> Incoming | None:
+        """Receive one message or return None on disconnect."""
+
+    @abstractmethod
+    async def close(self, code: int = 1000) -> None:
+        """Close the transport with a WebSocket status code."""
 
 
-class JsonSerializingWebSocket(SimpleWebSocket):
-    def __init__(self, websocket: SimpleWebSocket):
+Frame = str | bytes
+Transport = SimpleWebSocket[Frame, Frame]
+
+
+class JsonSerializingWebSocket(SimpleWebSocket["RpcMessage", object]):
+    """Encode RPC envelopes as JSON and decode incoming frames."""
+
+    def __init__(self, websocket: Transport) -> None:
         self._websocket = websocket
 
-    async def connect(self, uri: str, **connect_kwargs):
+    @override
+    async def connect(self, uri: str, **connect_kwargs: Any) -> None:
+        """Forward connection options to the transport."""
         await self._websocket.connect(uri, **connect_kwargs)
 
-    def _serialize(self, msg):
-        return pydantic_serialize(msg)
+    def _serialize(self, msg: RpcMessage) -> Frame:
+        return msg.model_dump_json()
 
-    def _deserialize(self, buffer):
+    def _deserialize(self, buffer: Frame) -> object:
         return json.loads(buffer)
 
-    async def send(self, msg):
+    @override
+    async def send(self, msg: RpcMessage) -> None:
+        """Send one encoded message."""
         await self._websocket.send(self._serialize(msg))
 
-    async def recv(self):
+    @override
+    async def recv(self) -> object | None:
+        """Decode the next frame, preserving transport disconnects."""
         msg = await self._websocket.recv()
-        if msg is None:
-            return None
-        return self._deserialize(msg)
+        return None if msg is None else self._deserialize(msg)
 
-    async def close(self, code: int = 1000):
+    @override
+    async def close(self, code: int = 1000) -> None:
+        """Close the wrapped transport."""
         await self._websocket.close(code)
-

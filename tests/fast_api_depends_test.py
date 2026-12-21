@@ -1,74 +1,50 @@
-import os
-import sys
-
-from websockets.exceptions import InvalidStatus
-
-from multiprocessing import Process
+import logging
+from typing import TYPE_CHECKING, Annotated
 
 import pytest
-import uvicorn
-from fastapi import APIRouter, Depends, FastAPI, Header, WebSocket
+from fastapi import Depends, FastAPI, Header, WebSocket, WebSocketException
+from websockets.exceptions import InvalidStatus
 
-from fastapi_websocket_rpc.rpc_methods import RpcUtilityMethods
+from fastapi_websocket_rpc import RpcUtilityMethods, WebSocketRpcClient, WebsocketRPCEndpoint
 from fastapi_websocket_rpc.utils import gen_uid
-from fastapi_websocket_rpc.websocket_rpc_client import WebSocketRpcClient
-from fastapi_websocket_rpc.websocket_rpc_endpoint import WebsocketRPCEndpoint
 
-# Configurable
-PORT = int(os.environ.get("PORT") or "8000")
-# Random ID
-CLIENT_ID = gen_uid()
-uri = f"ws://localhost:{PORT}/ws/{CLIENT_ID}"
-# A 'secret' to be checked by the server
-SECRET_TOKEN = "fake-super-secret-token"
-
-async def check_token_header(websocket:WebSocket, x_token: str = Header(...)):
-    if x_token != SECRET_TOKEN:
-        await websocket.close(403)
-    return None
+if TYPE_CHECKING:
+    from tests.conftest import Server
 
 
-def setup_server():
+async def test_header_auth_and_non_retryable_rejection(
+    run_server: "Server", caplog: pytest.LogCaptureFixture
+) -> None:
+    expected = gen_uid()
+    attempts = []
+
+    async def authenticate(x_token: Annotated[str, Header()]) -> None:
+        attempts.append(x_token)
+        if x_token != expected:
+            raise WebSocketException(code=1008)
+
     app = FastAPI()
-    router = APIRouter()
     endpoint = WebsocketRPCEndpoint(RpcUtilityMethods())
 
-    @router.websocket("/ws/{client_id}")
-    async def websocket_rpc_endpoint(websocket: WebSocket, client_id: str, token=Depends(check_token_header)):
+    @app.websocket("/ws/{client_id}", dependencies=[Depends(authenticate)])
+    async def route(websocket: WebSocket, client_id: str) -> None:
         await endpoint.main_loop(websocket, client_id)
 
-    app.include_router(router)
-    uvicorn.run(app, port=PORT)
-
-@pytest.fixture()
-def server():
-    # Run the server as a separate process
-    proc = Process(target=setup_server, args=(), daemon=True)
-    proc.start()
-    yield proc
-    proc.kill()  # Cleanup after test
-
-
-@pytest.mark.asyncio
-async def test_valid_token(server):
-    """
-    Test basic RPC with a simple echo
-    """
-    async with WebSocketRpcClient(uri, RpcUtilityMethods(), default_response_timeout=4, additional_headers=[("X-TOKEN", SECRET_TOKEN)]) as client:
-        text = "Hello World!"
-        response = await client.other.echo(text=text)
-        assert response.result == text
-
-
-@pytest.mark.asyncio
-async def test_invalid_token(server):
-    """
-    Test basic RPC with a simple echo
-    """
-    try:
-        async with WebSocketRpcClient(uri, RpcUtilityMethods(), default_response_timeout=4, additional_headers=[("X-TOKEN", "bad-token")]) as client:
-            assert client is not None
-            # if we got here - the server didn't reject us
-            assert False
-    except InvalidStatus as e:
-        assert e.response.status_code == 403
+    async with run_server(app) as uri:
+        async with WebSocketRpcClient(
+            f"{uri}/test", additional_headers={"X-Token": expected}
+        ) as client:
+            assert (await client.other.echo(text="accepted")).result == "accepted"
+        rejected = gen_uid()
+        with (
+            caplog.at_level(logging.WARNING, logger="fastapi_ws_rpc"),
+            pytest.raises(InvalidStatus) as caught,
+        ):
+            async with WebSocketRpcClient(
+                f"{uri}/test?key={rejected}", additional_headers={"X-Token": rejected}
+            ):
+                pytest.fail("Unexpected successful connection.")
+        assert caught.value.response.status_code == 403
+        assert attempts == [expected, rejected]
+        assert "InvalidStatus, HTTP 403" in caplog.text
+        assert rejected not in caplog.text

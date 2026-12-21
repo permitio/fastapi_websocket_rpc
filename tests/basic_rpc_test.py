@@ -1,108 +1,78 @@
-import logging
-import os
-import sys
+from __future__ import annotations
 
 import asyncio
-from multiprocessing import Process
+import os
+from typing import TYPE_CHECKING
 
 import pytest
-import uvicorn
 from fastapi import FastAPI
+from typing_extensions import override
 
-from fastapi_websocket_rpc.rpc_methods import RpcUtilityMethods
-from fastapi_websocket_rpc.logger import logging_config, LoggingModes, get_logger
-from fastapi_websocket_rpc.websocket_rpc_client import WebSocketRpcClient
-from fastapi_websocket_rpc.websocket_rpc_endpoint import WebsocketRPCEndpoint
-from fastapi_websocket_rpc.utils import gen_uid
+from fastapi_websocket_rpc import (
+    ProxyEnabledWebSocketClientHandler,
+    RpcChannel,
+    RpcUtilityMethods,
+    WebSocketRpcClient,
+    WebsocketRPCEndpoint,
+    WebSocketsClientHandler,
+)
 
-# Set debug logs (and direct all logs to UVICORN format)
-logging_config.set_mode(LoggingModes.UVICORN, logging.DEBUG)
-
-# Configurable
-PORT = int(os.environ.get("PORT") or "9000")
-uri = f"ws://localhost:{PORT}/ws"
+if TYPE_CHECKING:
+    from tests.conftest import Server
 
 
-def setup_server():
+@pytest.mark.parametrize("handler", [WebSocketsClientHandler, ProxyEnabledWebSocketClientHandler])
+async def test_rpc_round_trip(
+    run_server: Server, handler: type[WebSocketsClientHandler | ProxyEnabledWebSocketClientHandler]
+) -> None:
     app = FastAPI()
     endpoint = WebsocketRPCEndpoint(RpcUtilityMethods())
     endpoint.register_route(app)
-    uvicorn.run(app, port=PORT)
+    async with (
+        run_server(app) as uri,
+        WebSocketRpcClient(
+            uri,
+            retry_config=False,
+            default_response_timeout=3,
+            websocket_client_handler_cls=handler,
+        ) as client,
+    ):
+        assert (await client.other.echo(text="hello")).result == "hello"
+        assert (await client.ping()).result == "pong"
+        response = await client.call("_get_channel_id_")
+        assert response.result_type == "str"
+        assert response.result != client.channel.id
+        process = await client.other.get_process_details()
+        assert process.result["pid"] == os.getpid()
+        assert "cmd" in process.result
+    assert endpoint.manager.active_connections == []
 
 
-@pytest.fixture(scope="module")
-def server():
-    # Run the server as a separate process
-    proc = Process(target=setup_server, args=(), daemon=True)
-    proc.start()
-    yield proc
-    proc.kill()  # Cleanup after test
+async def test_keep_alive_and_disconnect_notifications(run_server: Server) -> None:
+    pinged = asyncio.Event()
+    disconnected: list[RpcChannel] = []
 
-@pytest.mark.asyncio
-async def test_echo(server):
-    """
-    Test basic RPC with a simple echo
-    """
-    async with WebSocketRpcClient(uri, RpcUtilityMethods(), default_response_timeout=4) as client:
-        text = "Hello World!"
-        response = await client.other.echo(text=text)
-        assert response.result == text
+    class Methods(RpcUtilityMethods):
+        count = 0
 
+        @override
+        async def _ping_(self) -> str:
+            self.count += 1
+            if self.count == 2:
+                pinged.set()
+            return await super()._ping_()
 
-@pytest.mark.asyncio
-async def test_ping(server):
-    """
-    Test basic RPC with a simple ping
-    """
-    async with WebSocketRpcClient(uri, RpcUtilityMethods(), default_response_timeout=4) as client:
-        try:
-            response = await client.other._ping_()
-            passed = True
-        except Exception as e:
-            logging.exception("Ping test failed")
-            passed = False
-        assert passed
+    async def on_disconnect(channel: RpcChannel) -> None:
+        disconnected.append(channel)
 
-
-@pytest.mark.asyncio
-async def test_other_channel_id(server):
-    """
-    Test basic RPC with a simple _get_channel_id_
-    """
-    async with WebSocketRpcClient(uri, RpcUtilityMethods(), default_response_timeout=4) as client:
-        try:
-            response = await client.other._get_channel_id_()
-            assert response.result_type == 'str'
-            passed = True
-        except Exception as e:
-            logging.exception("_get_channel_id test failed")
-            passed = False
-        assert passed
-
-
-@pytest.mark.asyncio
-async def test_keep_alive(server):
-    """
-    Test basic RPC with a simple echo + keep alive in the background
-    """
-    async with WebSocketRpcClient(uri, RpcUtilityMethods(), default_response_timeout=4, keep_alive=0.1) as client:
-        text = "Hello World!"
-        response = await client.other.echo(text=text)
-        assert response.result == text
-        await asyncio.sleep(0.6)
-
-
-@pytest.mark.asyncio
-async def test_structured_response(server):
-    """
-    Test RPC with structured (pydantic model) data response
-    Using process details as example data
-    """
-    async with WebSocketRpcClient(uri, RpcUtilityMethods(), default_response_timeout=4) as client:
-        utils = RpcUtilityMethods()
-        ourProcess = await utils.get_process_details()
-        response = await client.other.get_process_details()
-        # We got a valid process id
-        assert isinstance(response.result["pid"], int)
-        # We have all the details form the other process
-        assert "cmd" in response.result
+    app = FastAPI()
+    WebsocketRPCEndpoint(Methods()).register_route(app)
+    async with run_server(app) as uri:
+        async with WebSocketRpcClient(
+            uri, retry_config=False, keep_alive=0.01, on_disconnect=[on_disconnect]
+        ) as client:
+            await asyncio.wait_for(pinged.wait(), 3)
+            assert not client.channel.isClosed()
+        await client.close()
+        assert await client.channel.wait_until_closed()
+        assert disconnected == [client.channel]

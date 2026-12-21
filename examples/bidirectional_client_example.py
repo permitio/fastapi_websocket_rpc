@@ -1,51 +1,28 @@
-"""
-This example (along with 'examples/bidirectional_server_example.py') 
-builds on top of the simple example and adds- calls from the server to the client as well
-"""
 import asyncio
-from os import wait
-from fastapi_websocket_rpc import RpcMethodsBase, WebSocketRpcClient, logger
-# set fastapi-websocket-rpc logging to DEBUG
-logger.logging_config.set_mode(logger.LoggingModes.UVICORN, logger.logging.DEBUG)
 
-PORT = 9000
+from fastapi_websocket_rpc import RpcMethodsBase, WebSocketRpcClient
 
 
-
-# Methods to expose to the clients
 class WaitingClient(RpcMethodsBase):
-
-    def __init__(self):
-        super().__init__()
+    def __init__(self) -> None:
         self.can_send_queries = asyncio.Event()
         self.can_exit = asyncio.Event()
 
-    
-    async def allow_queries(self):
+    async def allow_queries(self) -> None:
         self.can_send_queries.set()
-        return None
-    
-    async def allow_exit(self, delay):
-        async def allow():
-            await asyncio.sleep(delay)
-            self.can_exit.set()
-        asyncio.create_task(allow())
-    
 
-async def run_client(uri):
-    async with WebSocketRpcClient(uri, WaitingClient()) as client:
-        # wait for the server to allow us to send questions
-        await client.channel.methods.can_send_queries.wait()
-        # call concat on the other side
+    async def allow_exit(self) -> None:
+        self.can_exit.set()
+
+
+async def run_client(uri: str) -> None:
+    methods = WaitingClient()
+    async with WebSocketRpcClient(uri, methods) as client:
+        await methods.can_send_queries.wait()
         response = await client.other.concat(a="hello", b=" world")
-        # print result
-        print(response.result)  # will print "hello world"
-        # wait for the server to tell us we can exit
-        await client.channel.methods.can_exit.wait()
+        print(response.result)
+        await methods.can_exit.wait()
 
 
 if __name__ == "__main__":
-    # run the client until it completes interaction with server
-    asyncio.get_event_loop().run_until_complete(
-        run_client(f"ws://localhost:{PORT}/ws")
-    )
+    asyncio.run(run_client("ws://127.0.0.1:9000/ws"))

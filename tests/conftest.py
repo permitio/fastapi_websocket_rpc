@@ -1,0 +1,42 @@
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from socket import socket
+from typing import TYPE_CHECKING
+
+import pytest
+import uvicorn
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Callable
+    from contextlib import AbstractAsyncContextManager
+
+    from fastapi import FastAPI
+
+    Server = Callable[[FastAPI], AbstractAsyncContextManager[str]]
+
+
+@asynccontextmanager
+async def serve(app: FastAPI) -> AsyncGenerator[str, None]:
+    config = uvicorn.Config(app, ws="websockets-sansio", log_config=None, lifespan="off")
+    server = uvicorn.Server(config)
+    with socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(5):
+                while not server.started:
+                    if task.done():
+                        await task
+                        pytest.fail("Test server stopped before accepting connections.")
+                    await asyncio.sleep(0.01)
+            yield f"ws://127.0.0.1:{listener.getsockname()[1]}/ws"
+        finally:
+            server.should_exit = True
+            await task
+
+
+@pytest.fixture
+def run_server() -> Server:
+    return serve

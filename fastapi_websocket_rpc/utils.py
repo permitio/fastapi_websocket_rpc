@@ -1,84 +1,68 @@
-import datetime
-import os
+from __future__ import annotations
+
 import re
+import secrets
 import uuid
-from datetime import timedelta
-from random import SystemRandom, randrange
+from datetime import UTC, datetime, timedelta
+from typing import Any, TypeVar
 
-import pydantic
-from packaging import version
-
-__author__ = "OrW"
+from pydantic import BaseModel
 
 
-class RandomUtils(object):
-    @staticmethod
-    def gen_cookie_id():
-        return os.urandom(16).encode("hex")
+class RandomUtils:
+    """Generate identifiers and timestamps used by applications."""
 
     @staticmethod
-    def gen_uid():
+    def gen_cookie_id() -> str:
+        """Generate a 128-bit cookie identifier."""
+        return secrets.token_hex(16)
+
+    @staticmethod
+    def gen_uid() -> str:
+        """Generate a compact UUID."""
         return uuid.uuid4().hex
 
     @staticmethod
-    def gen_token(size=256):
-        if size % 2 != 0:
-            raise ValueError("Size in bits must be an even number.")
-        return (
-            uuid.UUID(int=SystemRandom().getrandbits(size / 2)).hex
-            + uuid.UUID(int=SystemRandom().getrandbits(size / 2)).hex
-        )
+    def gen_token(size: int = 256) -> str:
+        """Generate a hexadecimal token containing the requested number of random bits."""
+        if size <= 0 or size % 2:
+            raise ValueError("Size in bits must be a positive even number.")
+        return f"{secrets.randbits(size):0{(size + 3) // 4}x}"
 
     @staticmethod
-    def random_datetime(start=None, end=None):
-        """
-        This function will return a random datetime between two datetime
-        objects.
-        If no range is provided - a last 24-hours range will be used
-        :param datetime,None start: start date for range, now if None
-        :param datetime,None end: end date for range, next 24-hours if None
-        """
-        # build range
-        now = datetime.datetime.now()
-        start = start or now
-        end = end or now + timedelta(hours=24)
-        delta = end - start
-        int_delta = (delta.days * 24 * 60 * 60) + delta.seconds
-        # Random time
-        random_second = randrange(int_delta)
-        # Return random date
-        return start + timedelta(seconds=random_second)
+    def random_datetime(start: datetime | None = None, end: datetime | None = None) -> datetime:
+        """Choose a random timestamp in [start, end), defaulting to the next day."""
+        start = start or datetime.now(UTC)
+        end = end or start + timedelta(days=1)
+        seconds = int((end - start).total_seconds())
+        if seconds <= 0:
+            raise ValueError("The date range must span at least one second.")
+        return start + timedelta(seconds=secrets.randbelow(seconds))
 
 
 gen_uid = RandomUtils.gen_uid
 gen_token = RandomUtils.gen_token
 
 
-class StringUtils(object):
+class StringUtils:
+    """String conversions for RPC names."""
+
     @staticmethod
-    def convert_camelcase_to_underscore(name, lower=True):
-        s1 = re.sub("(.)([A-Z][a-z]+)", r"\1_\2", name)
-        res = re.sub("([a-z0-9])([A-Z])", r"\1_\2", s1)
-        if lower:
-            return res.lower()
-        else:
-            return res.upper()
+    def convert_camelcase_to_underscore(name: str, lower: bool = True) -> str:
+        """Separate camel-case words with underscores."""
+        separated = re.sub("(.)([A-Z][a-z]+)", r"\1_\2", name)
+        result = re.sub("([a-z0-9])([A-Z])", r"\1_\2", separated)
+        return result.lower() if lower else result.upper()
 
 
-# Helper methods for supporting Pydantic v1 and v2
-def is_pydantic_pre_v2():
-    return version.parse(pydantic.VERSION) < version.parse("2.0.0")
+Model = TypeVar("Model", bound=BaseModel)
 
 
-def pydantic_serialize(model, **kwargs):
-    if is_pydantic_pre_v2():
-        return model.json(**kwargs)
-    else:
-        return model.model_dump_json(**kwargs)
+def pydantic_serialize(model: BaseModel, **kwargs: Any) -> str:
+    """Encode a Pydantic model for custom RPC serializers."""
+    return model.model_dump_json(**kwargs)
 
 
-def pydantic_parse(model, data, **kwargs):
-    if is_pydantic_pre_v2():
-        return model.parse_obj(data, **kwargs)
-    else:
-        return model.model_validate(data, **kwargs)
+def pydantic_parse(model: type[Model], data: object, **kwargs: Any) -> Model:
+    """Validate a decoded message with a given Pydantic model."""
+    return model.model_validate(data, **kwargs)
