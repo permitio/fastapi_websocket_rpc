@@ -123,6 +123,7 @@ async def test_built_in_methods_keep_their_result_types() -> None:
     assert [transport.sent[-1].model_dump_json()] == frames(
         '"result":{"result":"a","result_type":"str","call_id":"saved"},"result_type":"Any"'
     )
+    assert (channel.requests, channel.responses) == ({}, {})
 
 
 async def test_annotation_is_read_once_for_all_connections() -> None:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastapi import FastAPI, WebSocket
@@ -109,3 +109,37 @@ async def test_main_loop_refuses_a_reserved_context_name(run_server: Server, nam
             await connect(uri)
     assert errors == [f"main_loop cannot use {name} as a context name. RpcChannel reserves it."]
     assert endpoint.manager.active_connections == []
+
+
+async def test_connections_have_their_own_channel_and_context(run_server: Server) -> None:
+    class ServerMethods(RpcMethodsBase):
+        async def ask_your_name(self) -> str:
+            return str((await self.channel.other.name()).result)
+
+        async def context(self) -> dict[str, Any]:
+            return self.channel.context
+
+    class ClientMethods(RpcMethodsBase):
+        def __init__(self, name: str) -> None:
+            self._name = name
+
+        async def name(self) -> str:
+            return self._name
+
+    app = FastAPI()
+    endpoint = WebsocketRPCEndpoint(ServerMethods())
+
+    @app.websocket("/ws/{client_id}")
+    async def serve(websocket: WebSocket, client_id: str) -> None:
+        await endpoint.main_loop(websocket, client_id, tenant=f"tenant of {client_id}")
+
+    async with (
+        run_server(app) as uri,
+        WebSocketRpcClient(f"{uri}/a", ClientMethods("a"), retry_config=False) as first,
+        WebSocketRpcClient(f"{uri}/b", ClientMethods("b"), retry_config=False) as second,
+        asyncio.timeout(3),
+    ):
+        for name, client in (("a", first), ("b", second)):
+            assert (await client.other.ask_your_name()).result == name
+            context = (await client.other.context()).result
+            assert context == {"client_id": name, "tenant": f"tenant of {name}"}

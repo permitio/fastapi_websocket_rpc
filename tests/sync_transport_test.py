@@ -81,8 +81,9 @@ async def test_transport_can_connect_after_a_failed_attempt() -> None:
         await transport.connect("ws://127.0.0.1:1/ws")
     async with echo_server() as uri:
         await transport.connect(uri)
-        await transport.send("hello")
-        assert await transport.recv() == "hello"
+        for message in ("hello", b"\x00\xff"):
+            await transport.send(message)
+            assert await transport.recv() == message
         await transport.close()
 
 

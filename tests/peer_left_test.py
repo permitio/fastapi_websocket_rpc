@@ -159,8 +159,8 @@ async def test_peer_that_left_is_no_error(
             await peer.close(1001, "restart")
         ended = await endings.next()
     assert endings.channels.empty()
-    if not abort:
-        assert ended == (1001, "restart")
+    # The implementations of Uvicorn name a lost connection differently.
+    assert ended in ([(1005, ""), (1006, "")] if abort else [(1001, "restart")])
     assert endings.errors == []
     assert _logged(caplog) == []
 

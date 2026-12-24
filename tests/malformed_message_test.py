@@ -33,7 +33,7 @@ MALFORMED = {
     "null": "null",
     "list": "[]",
     "text": '"hello"',
-    "too deep": "[" * 100_000,
+    "too deep": "[" * 1_000_000,
     "long number": "1" * 5_000,
     "request without a method": '{"request":{}}',
     "method that is no text": '{"request":{"method":1}}',

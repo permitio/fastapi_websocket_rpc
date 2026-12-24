@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import gc
 from typing import TYPE_CHECKING
 
 import pytest
@@ -10,6 +11,7 @@ from typing_extensions import override
 
 from fastapi_websocket_rpc import RpcChannel, RpcMethodsBase
 from fastapi_websocket_rpc.rpc_channel import (
+    RemoteValueError,
     RpcCaller,
     RpcChannelClosedException,
     RpcPromise,
@@ -273,3 +275,58 @@ async def test_malformed_message_closes_the_channel() -> None:
         1008,
         "a message is not an RPC message",
     )
+
+
+async def test_call_without_a_timeout_outlives_the_default_one() -> None:
+    channel = RpcChannel(RpcMethodsBase(), Socket(), default_response_timeout=0.01)
+    calling = asyncio.create_task(channel.call("echo", timeout=None))
+    await asyncio.sleep(0.05)
+    [call_id] = channel.requests
+    await channel.on_response(RpcResponse(result="late", result_type="str", call_id=call_id))
+    assert (await asyncio.wait_for(calling, 3)).result == "late"
+
+
+async def test_first_reply_to_a_call_counts() -> None:
+    channel = RpcChannel(RpcMethodsBase(), Socket())
+    promise = await channel.async_call("echo", call_id="1")
+    for result in ("first", "second"):
+        await channel.on_response(RpcResponse(result=result, result_type="str", call_id="1"))
+    assert (await channel.wait_for_response(promise)).result == "first"
+
+
+@pytest.mark.parametrize("channel_id", [None, "", 5])
+async def test_invalid_id_of_the_peer_is_an_error(channel_id: object) -> None:
+    channel = RpcChannel(RpcMethodsBase(), Socket(), sync_channel_id=True)
+    await channel.on_connect()
+    await asyncio.sleep(0)
+    [call_id] = channel.requests
+    await channel.on_response(RpcResponse(result=channel_id, result_type="str", call_id=call_id))
+    with pytest.raises(RemoteValueError):
+        await channel.get_other_channel_id()
+
+
+async def test_unread_id_of_the_peer_is_no_unhandled_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    channel = RpcChannel(RpcMethodsBase(), Socket(), sync_channel_id=True)
+    await channel.on_connect()
+    await asyncio.sleep(0)
+    assert len(channel.requests) == 1
+    await channel.on_disconnect()
+    await asyncio.sleep(0.01)
+    del channel
+    # asyncio reports an exception that nobody read when it collects the task.
+    gc.collect()
+    assert "never retrieved" not in caplog.text
+
+
+def test_methods_need_a_channel_to_call_the_peer() -> None:
+    with pytest.raises(RuntimeError, match="bound to a channel"):
+        _ = RpcMethodsBase().channel
+
+
+async def test_caller_offers_public_names_only() -> None:
+    channel = RpcChannel(RpcMethodsBase(), Socket())
+    assert channel.other.anything.method_name == "anything"
+    assert channel.other._ping_.method_name == "_ping_"
+    assert not hasattr(channel.other, "_private")

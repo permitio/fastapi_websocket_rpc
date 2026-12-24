@@ -32,6 +32,7 @@ async def test_connection_is_accepted_once_and_disconnected_twice(
         tracked.append(len(manager.active_connections))
 
     endpoint.register_connect_handler([count])
+    endpoint.register_disconnect_handler([count])
 
     @app.websocket("/ws")
     async def route(websocket: WebSocket) -> None:
@@ -46,7 +47,7 @@ async def test_connection_is_accepted_once_and_disconnected_twice(
             assert (await client.other.echo(text="hello")).result == "hello"
         async with WebSocketRpcClient(uri, retry_config=False) as client:
             assert (await client.other.echo(text="again")).result == "again"
-    assert tracked == [1, 1]
+    assert tracked == [1, 0, 1, 0]
     assert manager.active_connections == []
 
 

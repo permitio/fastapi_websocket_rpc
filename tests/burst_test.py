@@ -452,3 +452,25 @@ async def test_decoded_messages_count_with_everything_they_hold(
     assert 80 < len(transport.frames) < 95
     await channel.close()
     await asyncio.wait_for(serving, 3)
+
+
+async def test_reading_pauses_for_many_small_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rpc_channel, "PAUSE_READING_BYTES", 10 * 1024)
+    socket = ScriptedSocket(count=1000, size=1)
+    channel = RpcChannel(Worker(), socket)
+    serving = asyncio.create_task(channel.serve())
+    await _settle()
+    assert socket.delivered < 20
+    await channel.close()
+    await asyncio.wait_for(serving, 3)
+
+
+async def test_single_request_may_exceed_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rpc_channel, "MAX_BACKLOG_BYTES", 5_000)
+    methods = Worker(expected=1)
+    methods.resume.set()
+    channel = RpcChannel(methods, ScriptedSocket(count=1, size=10_000))
+    serving = asyncio.create_task(channel.serve())
+    await asyncio.wait_for(methods.done.wait(), 3)
+    await channel.close()
+    await asyncio.wait_for(serving, 3)

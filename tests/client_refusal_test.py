@@ -14,6 +14,7 @@ from websockets.http11 import Response as HandshakeResponse
 from fastapi_websocket_rpc import (
     ProxyEnabledWebSocketClientHandler,
     WebSocketRpcClient,
+    WebsocketRPCEndpoint,
     WebSocketsClientHandler,
 )
 
@@ -86,3 +87,25 @@ async def test_websocket_client_follows_a_redirect_only_on_request() -> None:
             await transport.connect(uri, redirect_limit=1)
             await transport.close()
     assert arrived == 1
+
+
+async def test_client_retries_by_default(
+    run_server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(WebSocketRpcClient.DEFAULT_RETRY_CONFIG, "wait", wait_none())
+    attempts = 0
+    app = FastAPI()
+    endpoint = WebsocketRPCEndpoint()
+
+    @app.websocket("/ws")
+    async def refuse_first(websocket: WebSocket) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts < ATTEMPTS:
+            await websocket.send_denial_response(Response(status_code=503))
+        else:
+            await endpoint.main_loop(websocket)
+
+    async with run_server(app) as uri, WebSocketRpcClient(uri) as client:
+        assert (await client.ping()).result == "pong"
+    assert attempts == ATTEMPTS

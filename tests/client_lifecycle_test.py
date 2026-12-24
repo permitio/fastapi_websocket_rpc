@@ -22,6 +22,7 @@ from fastapi_websocket_rpc import (
     WebSocketRpcClient,
     WebsocketRPCEndpoint,
     WebSocketsClientHandler,
+    websocket_rpc_client,
 )
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException, RpcRefusedError
 
@@ -393,9 +394,11 @@ async def test_closing_the_client_from_on_connect_fails_the_attempt() -> None:
 
 
 @both_handlers
-@pytest.mark.parametrize("answer", [None, "not a pong"])
+@pytest.mark.parametrize(
+    ("answer", "error"), [(None, "TimeoutError"), ("not a pong", "ValueError")]
+)
 async def test_failed_keep_alive_closes_the_connection(
-    caplog: pytest.LogCaptureFixture, handler: Handler, answer: str | None
+    caplog: pytest.LogCaptureFixture, handler: Handler, answer: str | None, error: str
 ) -> None:
     disconnected: list[RpcChannel] = []
 
@@ -422,8 +425,7 @@ async def test_failed_keep_alive_closes_the_connection(
             await client.wait_on_reader()
             assert disconnected == [client.channel]
         assert disconnected == [client.channel]
-    assert len(rpc_messages(caplog)) == 1
-    assert "keep-alive" in caplog.text
+    assert rpc_messages(caplog) == [f"RPC keep-alive failed ({error})"]
 
 
 @both_handlers
@@ -448,9 +450,11 @@ async def test_lost_server_leaves_no_traceback(
     assert len(rpc_messages(caplog)) == 1
 
 
-@pytest.mark.parametrize("failure", ["ping", "callback"])
+@pytest.mark.parametrize(
+    ("answer_to_ping", "error"), [("pong", LookupError), ("private", ValueError)]
+)
 async def test_each_failed_attempt_logs_one_line(
-    caplog: pytest.LogCaptureFixture, failure: str
+    caplog: pytest.LogCaptureFixture, answer_to_ping: str, error: type[Exception]
 ) -> None:
     attempts = 3
 
@@ -458,7 +462,7 @@ async def test_each_failed_attempt_logs_one_line(
         raise LookupError("private")
 
     async def answer(ws: ServerConnection) -> None:
-        await answer_ping(ws, "pong" if failure == "callback" else "private")
+        await answer_ping(ws, answer_to_ping)
         await ws.wait_closed()
 
     async with rpc_peer(answer) as uri:
@@ -471,7 +475,7 @@ async def test_each_failed_attempt_logs_one_line(
                 "reraise": True,
             },
         )
-        with pytest.raises((LookupError, ValueError)):
+        with pytest.raises(error):
             await client.__aenter__()
     messages = rpc_messages(caplog)
     assert len(messages) == attempts
@@ -647,3 +651,34 @@ async def test_ping_keeps_its_wire_format() -> None:
     call_id = message["request"].pop("call_id")
     assert isinstance(call_id, str)
     assert message == {"request": {"method": "_ping_", "arguments": {}}, "response": None}
+
+
+async def test_timeout_of_a_call_replaces_the_default_one() -> None:
+    async def answer(ws: ServerConnection) -> None:
+        await answer_ping(ws)
+        await ws.wait_closed()
+
+    async with (
+        rpc_peer(answer) as uri,
+        WebSocketRpcClient(uri, retry_config=False, default_response_timeout=60) as client,
+    ):
+        calling = asyncio.create_task(client.call("never_answered", timeout=0.01))
+        await asyncio.wait({calling}, timeout=3)
+        assert calling.done()
+        assert isinstance(calling.exception(), TimeoutError)
+
+
+async def test_websocket_client_drops_a_peer_that_ignores_the_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(websocket_rpc_client, "CLOSE_TIMEOUT", 0.05)
+    async with mute_peer(handshake=True) as peer:
+        client = UncheckedClient(
+            peer.uri,
+            retry_config=False,
+            websocket_client_handler_cls=ProxyEnabledWebSocketClientHandler,
+        )
+        await client.__aenter__()
+        async with asyncio.timeout(AT_ONCE):
+            await client.close()
+            await peer.closed.wait()
