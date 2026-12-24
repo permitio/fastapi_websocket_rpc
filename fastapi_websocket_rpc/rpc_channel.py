@@ -23,6 +23,8 @@ POLICY_VIOLATION = 1008
 INTERNAL_ERROR = 1011
 # A close frame has 125 bytes, two of them for the code.
 MAX_CLOSE_REASON_BYTES = 123
+# A peer that does not read its messages never gets the close frame.
+CLOSE_TIMEOUT_SECONDS = 20
 
 # Requests wait for their turn in memory. Each counts as its message plus the overhead.
 REQUEST_OVERHEAD_BYTES = 1024
@@ -131,6 +133,22 @@ def _cut_reason(reason: str) -> str:
     return encoded.decode(errors="ignore")
 
 
+async def _run_application_code(
+    function: Callable[..., Awaitable[object]], *args: object, **kwargs: object
+) -> None:
+    """Await a method or a callback, which failed if it ends as cancelled on its own.
+
+    Otherwise the task that runs it would end without an error, and nobody would notice.
+    """
+    try:
+        await function(*args, **kwargs)
+    except asyncio.CancelledError as error:
+        task = asyncio.current_task()
+        if task is None or task.cancelling():
+            raise
+        raise RpcException("A method or callback ended as cancelled.") from error
+
+
 def _first_error(group: ExceptionGroup[Exception]) -> Exception:
     error = group.exceptions[0]
     return _first_error(error) if isinstance(error, ExceptionGroup) else error
@@ -202,6 +220,7 @@ class RpcChannel:
         self._disconnect_handlers: list[OnDisconnectCallback] = []
         self._error_handlers: list[OnErrorCallback] = []
         self._closed = asyncio.Event()
+        self._socket_released = asyncio.Event()
         self._backlog = _Backlog()
         self._send_failed = False
         self._stopped_reading = False
@@ -216,10 +235,17 @@ class RpcChannel:
         return self._context
 
     async def get_other_channel_id(self) -> str:
-        """Return the peer's channel ID after connection with synchronization enabled."""
+        """Return the peer's channel ID after connection with synchronization enabled.
+
+        Raises:
+            RpcChannelClosedException: The channel closed before the ID arrived.
+        """
         if self._remote_id is None:
             raise RuntimeError("Connect with sync_channel_id=True to retrieve the peer ID.")
-        return await asyncio.shield(self._remote_id)
+        await asyncio.wait([self._remote_id])
+        if self._remote_id.cancelled():
+            raise RpcChannelClosedException("The channel closed before the peer sent its ID.")
+        return self._remote_id.result()
 
     def get_return_type(self, method: Callable[..., object]) -> object:
         """Resolve the method's annotated return type, defaulting to text."""
@@ -250,7 +276,8 @@ class RpcChannel:
     async def close(self, code: int = 1000, reason: str = "") -> None:
         """Wake waiting callers, close the transport and wait for the disconnect callbacks.
 
-        Closing a closed channel only waits for its disconnect callbacks.
+        Closing a closed channel only waits for its disconnect callbacks. The transport gets
+        20 seconds to close, then the channel ends without it.
 
         Args:
             code: WebSocket status code for the peer.
@@ -260,7 +287,13 @@ class RpcChannel:
             if not self.isClosed():
                 reason = _cut_reason(reason)
                 self._mark_closed(code, reason)
-                await self.socket.close(code, reason)
+                try:
+                    async with asyncio.timeout(CLOSE_TIMEOUT_SECONDS):
+                        await self.socket.close(code, reason)
+                except TimeoutError:
+                    get_logger("RPC_CHANNEL").debug("The transport did not close in time")
+                finally:
+                    self._socket_released.set()
         finally:
             await self.on_disconnect()
 
@@ -297,10 +330,11 @@ class RpcChannel:
         try:
             async with asyncio.TaskGroup() as tasks:
                 worker = tasks.create_task(self._run_requests(connect=connect))
-                try:
-                    await self._read()
-                finally:
-                    worker.cancel()
+                reader = tasks.create_task(self._read())
+                released = tasks.create_task(self._socket_released.wait())
+                await asyncio.wait([reader, released], return_when=asyncio.FIRST_COMPLETED)
+                for task in (worker, reader, released):
+                    task.cancel()
         except ExceptionGroup as group:
             error = _first_error(group)
         else:
@@ -379,7 +413,7 @@ class RpcChannel:
 
     async def _dispatch(self, message: RpcRequest) -> None:
         try:
-            await self.on_request(message)
+            await _run_application_code(self.on_request, message)
         except Exception as error:
             if not (isinstance(error, RpcChannelClosedException) and self._is_over()):
                 await self._notify_error(error)
@@ -416,8 +450,16 @@ class RpcChannel:
     async def on_handler_event(
         self, handlers: Iterable[Callable[..., Awaitable[object]]], *args: object, **kwargs: object
     ) -> None:
-        """Run registered async handlers concurrently."""
-        await asyncio.gather(*(callback(*args, **kwargs) for callback in handlers))
+        """Run async handlers concurrently. An error cancels the others and is raised."""
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                for callback in handlers:
+                    tasks.create_task(_run_application_code(callback, *args, **kwargs))
+        except ExceptionGroup as group:
+            error = _first_error(group)
+        else:
+            return
+        raise error
 
     async def on_connect(self) -> None:
         """Start peer ID synchronization if enabled, then notify connection handlers."""
@@ -451,7 +493,7 @@ class RpcChannel:
 
         async def run(callback: OnDisconnectCallback) -> None:
             try:
-                await callback(self)
+                await _run_application_code(callback, self)
             except Exception as error:  # noqa: BLE001 - the other callbacks must still run.
                 get_logger("RPC_CHANNEL").error(
                     f"An RPC disconnect callback failed ({type(error).__name__})"

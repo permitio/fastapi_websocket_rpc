@@ -44,6 +44,11 @@ connection logs one warning.
   `close_reason` properties to report them.
 - The `on_disconnect` callbacks run once. One that fails is logged and does not stop the
   others. `close()` waits for them, even if another task closed the channel first.
+- `close()` gives the transport 20 seconds, so a peer that never reads cannot hold it up.
+- When an `on_connect` callback fails, the others are cancelled. A method or callback that
+  ends as cancelled on its own counts as failed.
+- `get_other_channel_id()` raises `RpcChannelClosedException` if the channel closed before the
+  ID arrived.
 - An `on_error` callback that fails is logged. It can raise `RpcRefusedError` to choose the
   close frame.
 - `RpcChannel.on_message` closes the channel after an error, then raises it.
