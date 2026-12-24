@@ -439,30 +439,37 @@ async def test_failure_of_the_reader_is_reported_once(
     assert PRIVATE not in caplog.text
 
 
-@pytest.mark.parametrize("fails_in", ["application", "pubsub"])
+@pytest.mark.parametrize("fails_in", ["application", "cancelled application", "pubsub"])
 async def test_warning_looks_through_the_pubsub_package(
     caplog: pytest.LogCaptureFixture, tmp_path: Path, fails_in: str
 ) -> None:
     async def fail(_channel: RpcChannel) -> None:
         raise RuntimeError(PRIVATE)
 
+    async def cancel(_channel: RpcChannel) -> None:
+        raise asyncio.CancelledError(PRIVATE)
+
+    callback, expected = {
+        "application": (fail, f"(RuntimeError) at {_line(fail)}"),
+        "cancelled application": (cancel, f"(LookupError) at {_line(cancel)}"),
+        "pubsub": (None, "(TypeError) at fastapi_websocket_pubsub/client.py:5"),
+    }[fails_in]
     package = tmp_path / "fastapi_websocket_pubsub"
     package.mkdir()
     (package / "client.py").write_text(
+        "from asyncio import CancelledError\n"
         "def wrap(callback):\n"
         "    async def run(channel):\n"
-        "        await callback(channel)\n"
+        "        try:\n"
+        "            await callback(channel)\n"
+        "        except CancelledError as error:\n"
+        "            raise LookupError from error\n"
         "    return run\n"
     )
     wrap = run_path(str(package / "client.py"))["wrap"]
     channel = RpcChannel(RpcMethodsBase(), Socket())
-    channel.register_disconnect_handler([wrap(fail if fails_in == "application" else None)])
+    channel.register_disconnect_handler([wrap(callback)])
     await channel.close()
-    expected = (
-        f"(RuntimeError) at {_line(fail)}"
-        if fails_in == "application"
-        else "(TypeError) at fastapi_websocket_pubsub/client.py:3"
-    )
     assert _warnings(caplog) == [f"An RPC disconnect callback failed {expected}"]
 
 

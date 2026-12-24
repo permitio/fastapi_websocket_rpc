@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from asyncio import CancelledError
 from enum import Enum
 from pathlib import Path
 from traceback import walk_tb
@@ -114,7 +115,10 @@ def _find_place(error: BaseException) -> str | None:
         if path.parent.name != RPC_PACKAGE:
             place = f"{'/'.join(path.parts[-2:])}:{line}"
             if path.parent.name != PUBSUB_PACKAGE:
-                break
+                return place
+    if isinstance(error.__cause__, CancelledError):
+        # Both packages raise their own error for a callback that ended as cancelled.
+        return _find_place(error.__cause__) or place
     return place
 
 
@@ -129,7 +133,4 @@ def describe_error(error: Exception, method: str | None = None) -> str:
     if method is not None:
         description += f" in method {method!r}"
     place = _find_place(error)
-    if place is None and error.__cause__ is not None:
-        # The channel raises its own error for a callback that ended as cancelled.
-        place = _find_place(error.__cause__)
     return description if place is None else f"{description} at {place}"
