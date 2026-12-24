@@ -4,6 +4,7 @@ import asyncio
 import gc
 import logging
 from inspect import getsourcelines
+from runpy import run_path
 from typing import TYPE_CHECKING, cast
 
 import pytest
@@ -29,6 +30,7 @@ from tests.channel_test import Socket
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from pathlib import Path
 
     from websockets.asyncio.client import ClientConnection
 
@@ -435,3 +437,53 @@ async def test_failure_of_the_reader_is_reported_once(
     assert len(_warnings(caplog)) == 1
     assert "never retrieved" not in caplog.text
     assert PRIVATE not in caplog.text
+
+
+@pytest.mark.parametrize("fails_in", ["application", "pubsub"])
+async def test_warning_looks_through_the_pubsub_package(
+    caplog: pytest.LogCaptureFixture, tmp_path: Path, fails_in: str
+) -> None:
+    async def fail(_channel: RpcChannel) -> None:
+        raise RuntimeError(PRIVATE)
+
+    package = tmp_path / "fastapi_websocket_pubsub"
+    package.mkdir()
+    (package / "client.py").write_text(
+        "def wrap(callback):\n"
+        "    async def run(channel):\n"
+        "        await callback(channel)\n"
+        "    return run\n"
+    )
+    wrap = run_path(str(package / "client.py"))["wrap"]
+    channel = RpcChannel(RpcMethodsBase(), Socket())
+    channel.register_disconnect_handler([wrap(fail if fails_in == "application" else None)])
+    await channel.close()
+    expected = (
+        f"(RuntimeError) at {_line(fail)}"
+        if fails_in == "application"
+        else "(TypeError) at fastapi_websocket_pubsub/client.py:3"
+    )
+    assert _warnings(caplog) == [f"An RPC disconnect callback failed {expected}"]
+
+
+async def test_warning_has_the_line_of_a_callback_that_ended_as_cancelled(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def cancel(_channel: RpcChannel) -> None:
+        raise asyncio.CancelledError
+
+    channel = RpcChannel(RpcMethodsBase(), Socket())
+    channel.register_disconnect_handler([cancel])
+    await channel.close()
+    assert _warnings(caplog) == [
+        f"An RPC disconnect callback failed (RpcException) at {_line(cancel)}"
+    ]
+
+
+async def test_warning_for_code_without_a_file(caplog: pytest.LogCaptureFixture) -> None:
+    channel = RpcChannel(RpcMethodsBase(), Socket())
+    channel.register_disconnect_handler([eval("lambda channel: 1 / 0")])  # noqa: S307 - fixed text.
+    await channel.close()
+    assert _warnings(caplog) == [
+        "An RPC disconnect callback failed (ZeroDivisionError) at <string>:1"
+    ]

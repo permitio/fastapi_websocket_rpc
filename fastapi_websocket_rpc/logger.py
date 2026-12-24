@@ -13,6 +13,9 @@ if TYPE_CHECKING:
     from loguru import Logger
 
 ENV_VAR = "WS_RPC_LOGGING"
+RPC_PACKAGE = "fastapi_websocket_rpc"
+# It wraps the callbacks of the application.
+PUBSUB_PACKAGE = "fastapi_websocket_pubsub"
 
 
 class LoggingModes(Enum):
@@ -103,18 +106,30 @@ def get_logger(name: str) -> logging.Logger | Logger:
     return logging.getLogger(f"fastapi_ws_rpc.{name}")
 
 
+def _find_place(error: BaseException) -> str | None:
+    """Return the first line outside the wrapping packages, or else the last one of pubsub."""
+    place = None
+    for frame, line in walk_tb(error.__traceback__):
+        path = Path(frame.f_code.co_filename)
+        if path.parent.name != RPC_PACKAGE:
+            place = f"{'/'.join(path.parts[-2:])}:{line}"
+            if path.parent.name != PUBSUB_PACKAGE:
+                break
+    return place
+
+
 def describe_error(error: Exception, method: str | None = None) -> str:
     """Tell what failed and where, without the text of the error, which may hold peer input.
 
     Args:
-        error: Its place is the first line outside this package that it passed.
+        error: Its place is the first line of the application that it passed.
         method: Name of the RPC method that failed, if one did.
     """
     description = f"({type(error).__name__})"
     if method is not None:
         description += f" in method {method!r}"
-    for frame, line in walk_tb(error.__traceback__):
-        path = Path(frame.f_code.co_filename)
-        if path.parent != Path(__file__).parent:
-            return f"{description} at {'/'.join(path.parts[-2:])}:{line}"
-    return description
+    place = _find_place(error)
+    if place is None and error.__cause__ is not None:
+        # The channel raises its own error for a callback that ended as cancelled.
+        place = _find_place(error.__cause__)
+    return description if place is None else f"{description} at {place}"
