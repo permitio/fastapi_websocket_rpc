@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from socket import socket
@@ -157,6 +158,25 @@ async def test_pings_need_no_answer_while_nothing_reads() -> None:
         await asyncio.sleep(0.4)
         await transport.send("late")
         assert await transport.recv() == "late"
+        await transport.close()
+
+
+async def test_reader_that_has_just_started_gets_time_to_find_the_answer() -> None:
+    class SlowWebSocket(WebSocket):
+        @override
+        def recv_frame(self) -> object:
+            time.sleep(0.2)
+            return super().recv_frame()
+
+    transport = ProxyEnabledWebSocketClientHandler()
+    async with echo_server() as uri:
+        await transport.connect(uri, ping_interval=0.05, ping_timeout=0.4, class_=SlowWebSocket)
+        # The first ping times out after 0.45 seconds, while the answer is being read.
+        await asyncio.sleep(0.35)
+        reading = asyncio.create_task(transport.recv())
+        await asyncio.sleep(0.3)
+        await transport.send("late")
+        assert await reading == "late"
         await transport.close()
 
 

@@ -194,6 +194,7 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self._released = False
         self._frame_type = WebSocketFrameType.Text
         self._heard = asyncio.Event()
+        self._reading_since: float | None = None
         self._pinging: asyncio.Task[None] | None = None
 
     def _in_thread(
@@ -282,13 +283,15 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
             if self.close_code is not None:
                 return
             self._heard.clear()
+            asked = asyncio.get_running_loop().time()
             await self._in_thread(self._send_ping, connection)
             try:
                 async with asyncio.timeout(timeout):
                     await self._heard.wait()
             except TimeoutError:
-                # The answer stays in the socket while nobody calls recv.
-                if not self._idle.is_set():
+                # The answer stays in the socket until somebody calls recv, so only a read that
+                # lasted all this time shows that there is none.
+                if self._reading_since is not None and self._reading_since <= asked:
                     break
         if self._close is None:
             self._failed = True
@@ -366,7 +369,11 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         """Read one frame or return None once the connection is closed."""
         connection = self._connection
         while not self._released:
-            frame = await self._in_thread(self._read, connection)
+            self._reading_since = asyncio.get_running_loop().time()
+            try:
+                frame = await self._in_thread(self._read, connection)
+            finally:
+                self._reading_since = None
             self._heard.set()
             if frame is None:
                 self._release()
