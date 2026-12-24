@@ -3,7 +3,7 @@
 The [PyPI history][pypi] lists published distributions. See [GitHub releases][releases]
 for earlier notes and source archives.
 
-## 0.2.0
+## 0.2.0 (2026-12-24)
 
 Read [MIGRATION.md](MIGRATION.md) before you update. Peers that run 0.1.x keep working.
 
