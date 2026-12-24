@@ -287,6 +287,8 @@ class RpcChannel:
 
         Raises:
             RpcChannelClosedException: The channel closed before the ID arrived.
+            TimeoutError: The peer did not send it within the response timeout of the channel.
+            RemoteValueError: The peer sent something else.
         """
         if self._remote_id is None:
             raise RuntimeError("Connect with sync_channel_id=True to retrieve the peer ID.")
