@@ -97,7 +97,7 @@ class RpcPromise:
         if request.call_id is None:
             raise ValueError("An outgoing RPC request requires a call ID.")
         self.request = request
-        self.call_id = request.call_id
+        self.call_id: str = request.call_id
         self._event = asyncio.Event()
 
     def set(self) -> None:
@@ -239,16 +239,16 @@ class RpcChannel:
         sync_channel_id: bool = False,
         **kwargs: object,
     ) -> None:
-        self.methods = methods._copy_()
+        self.methods: RpcMethodsBase = methods._copy_()
         self.methods._set_channel_(self)
         self.requests: dict[str, RpcPromise] = {}
         self.responses: dict[str, RpcResponse[Any]] = {}
         self.socket = socket
         self.default_response_timeout = default_response_timeout
-        self.id = channel_id if channel_id is not None else gen_uid()
+        self.id: str = channel_id if channel_id is not None else gen_uid()
         self._sync_channel_id = sync_channel_id
         self._remote_id: asyncio.Task[str] | None = None
-        self.other = RpcCaller(self)
+        self.other: RpcCaller = RpcCaller(self)
         self._connect_handlers: list[OnConnectCallback] = []
         self._disconnect_handlers: list[OnDisconnectCallback] = []
         self._error_handlers: list[OnErrorCallback] = []

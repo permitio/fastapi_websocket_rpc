@@ -89,7 +89,7 @@ class LoggingConfig:
             namespace.addHandler(logging.NullHandler())
 
 
-logging_config = LoggingConfig()
+logging_config: LoggingConfig = LoggingConfig()
 # A setting that cannot work must fail here, not while an error is logged.
 logging_config.get_mode()
 

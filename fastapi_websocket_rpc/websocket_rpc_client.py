@@ -379,7 +379,7 @@ class WebSocketRpcClient:
         websocket_client_handler_cls: Callable[[], Transport] = WebSocketsClientHandler,
         **kwargs: Any,
     ) -> None:
-        self.methods = methods or RpcMethodsBase()
+        self.methods: RpcMethodsBase = methods or RpcMethodsBase()
         self.connect_kwargs = kwargs
         self.uri = uri
         self._read_task: asyncio.Task[None] | None = None

@@ -129,8 +129,8 @@ class WebsocketRPCEndpoint:
         rpc_channel_get_remote_id: bool = False,
         on_error: Iterable[OnErrorCallback] | None = None,
     ) -> None:
-        self.manager = manager if manager is not None else ConnectionManager()
-        self.methods = methods if methods is not None else RpcMethodsBase()
+        self.manager: ConnectionManager = manager if manager is not None else ConnectionManager()
+        self.methods: RpcMethodsBase = methods if methods is not None else RpcMethodsBase()
         self._on_disconnect = list(on_disconnect or [])
         self._on_connect = list(on_connect or [])
         self._on_error = list(on_error or [])
