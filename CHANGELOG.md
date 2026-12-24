@@ -7,7 +7,8 @@ for earlier notes and source archives.
 
 Read [MIGRATION.md](MIGRATION.md) before you update. Peers that run 0.1.x keep working.
 
-- Requires Python 3.11 or later and Pydantic 2.
+- Requires Python 3.11 or later, Pydantic 2.12, FastAPI 0.135, Starlette 1.3.1,
+  Tenacity 9 and websockets 17.4.
 - A method can call its caller back and wait for the reply. Requests run one at a time, in
   order, and a burst of them keeps the connection open.
 - `RpcRefusedError` closes a connection with a code and a reason that the peer sees.
