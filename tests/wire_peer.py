@@ -394,6 +394,8 @@ async def run_client(options: argparse.Namespace) -> object:
         "serializing_socket_cls": SOCKETS[options.frames],
         "websocket_client_handler_cls": getattr(fastapi_websocket_rpc, options.transport),
     }
+    if options.frame_type is not None:
+        settings["frame_type"] = WebSocketFrameType(options.frame_type)
     if options.scenario == "reconnect":
         for _ in range(2):
             async with WebSocketRpcClient(
@@ -442,7 +444,7 @@ def run_server(options: argparse.Namespace) -> None:
     WebsocketRPCEndpoint(
         PeerMethods(),
         on_connect=[save_peer_id, wait],
-        frame_type=WebSocketFrameType(options.frames),
+        frame_type=WebSocketFrameType(options.frame_type or options.frames),
         serializing_socket_cls=SOCKETS[options.frames],
         rpc_channel_get_remote_id=True,
     ).register_route(app)
@@ -466,7 +468,9 @@ def main() -> None:
     client.add_argument("uri")
     client.add_argument("--transport", default="WebSocketsClientHandler")
     for command in (server, client):
+        # What the serializer returns, and what the frame_type option says.
         command.add_argument("--frames", choices=SOCKETS, default="text")
+        command.add_argument("--frame-type", choices=list(WebSocketFrameType))
     options = parser.parse_args()
     if options.command == "server":
         run_server(options)

@@ -38,6 +38,7 @@ from fastapi_websocket_rpc.rpc_channel import (
     _is_cancelled,
 )
 from fastapi_websocket_rpc.rpc_methods import PING_RESPONSE, RpcMethodsBase
+from fastapi_websocket_rpc.schemas import WebSocketFrameType
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket, SimpleWebSocket
 
 if TYPE_CHECKING:
@@ -192,6 +193,7 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self._idle.set()
         self._threads: ThreadPoolExecutor
         self._released = False
+        self._frame_type = WebSocketFrameType.Text
         self._heard = asyncio.Event()
         self._pinging: asyncio.Task[None] | None = None
 
@@ -241,6 +243,8 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
                 same headers and cookies.
                 ``max_size`` limits the bytes of a received message, by default to 1 MiB.
                 None lifts the limit.
+                ``frame_type`` is the kind of frame to send, also for a message that is bytes.
+                Pass WebSocketFrameType.Binary for an endpoint with that frame type.
 
         Raises:
             TimeoutError: The server did not complete the handshake in time.
@@ -251,6 +255,7 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self._threads = ThreadPoolExecutor(4, thread_name_prefix="rpc-websocket")
         self._released = False
         limit = connect_kwargs.pop("timeout", OPEN_TIMEOUT)
+        self._frame_type = connect_kwargs.pop("frame_type", WebSocketFrameType.Text)
         ping_interval = connect_kwargs.pop("ping_interval", PING_INTERVAL)
         ping_timeout = connect_kwargs.pop("ping_timeout", PING_TIMEOUT)
         connect_kwargs.setdefault("redirect_limit", 0)
@@ -339,14 +344,16 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
 
     @override
     async def send(self, msg: Frame) -> None:
-        """Send one text or binary frame."""
+        """Send one frame of the configured type."""
         connection = self._connection
         if self._released:
             raise RpcChannelClosedException("The WebSocket connection is closed.")
         opcodes = self._client.ABNF
-        opcode = opcodes.OPCODE_BINARY if isinstance(msg, bytes) else opcodes.OPCODE_TEXT
+        is_binary = self._frame_type == WebSocketFrameType.Binary
+        opcode = opcodes.OPCODE_BINARY if is_binary else opcodes.OPCODE_TEXT
+        payload = msg.encode() if isinstance(msg, str) else msg
         try:
-            await self._in_thread(connection.send, msg, opcode)
+            await self._in_thread(connection.send, payload, opcode)
         except (
             self._client.WebSocketConnectionClosedException,
             self._client.WebSocketTimeoutException,

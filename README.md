@@ -132,6 +132,11 @@ The [bidirectional examples][examples] show how to use
   Both refuse messages over 1 MiB. Change that with `max_size`, in bytes.
   Both send a WebSocket ping every 20 seconds and end the connection if no answer
   arrives in 20 more. Change that with `ping_interval` and `ping_timeout`.
+- **Frames** — An endpoint accepts text frames, or binary ones with
+  `frame_type=WebSocketFrameType.Binary`. It sends binary frames when its
+  `serializing_socket_cls` returns `bytes` and text frames otherwise, and so does the
+  default client. The `websocket-client` transport sends only text frames unless you pass
+  `frame_type=WebSocketFrameType.Binary` to the client. A binary endpoint needs that.
 - **Bursts** — Each side runs the requests of its peer one at a time, in order.
   Requests that arrive meanwhile wait in memory. Past 16 MiB of them the channel stops
   reading until some of them ran. While a method waits for a reply from the peer it reads on,

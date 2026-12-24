@@ -72,7 +72,7 @@ async def test_messages_and_close_frame_pass_through_tls(
     async with echo_server(certificate, codes) as uri, asyncio.timeout(5):
         await transport.connect(uri, **trust(handler, certificate))
         # One TLS record holds 16 KiB.
-        messages = ["hello", "x" * 2**19, b"\x00" * 2**19]
+        messages = ["hello", "x" * 2**19, "\x00" * 2**19]
         reading = asyncio.create_task(transport.recv())
         for message in messages:
             await transport.send(message)

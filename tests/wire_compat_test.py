@@ -100,6 +100,20 @@ def test_binary_frames(pythons: tuple[str, str]) -> None:
         assert run_client(client, "calls", uri, "--frames", "binary") == CALLS
 
 
+WEBSOCKET_CLIENT = ("--transport", "ProxyEnabledWebSocketClientHandler")
+
+
+def test_websocket_client_sends_bytes_to_a_text_endpoint(pythons: tuple[str, str]) -> None:
+    assert exchange(pythons, "calls", "--frames", "binary", *WEBSOCKET_CLIENT) == CALLS
+
+
+def test_websocket_client_calls_a_released_binary_endpoint(released_python: str) -> None:
+    """The released client cannot, because it sends only text frames."""
+    with running_server(released_python, "--frames", "binary") as (uri, _):
+        frames = ("--frames", "binary", "--frame-type", "binary")
+        assert run_client(sys.executable, "calls", uri, *frames, *WEBSOCKET_CLIENT) == CALLS
+
+
 @pytest.mark.parametrize(
     ("scenario", "expected"),
     [
@@ -223,6 +237,23 @@ def test_replies_have_the_released_bytes(released_python: str) -> None:
             expected = reply_frames(released, name)
             assert len(expected) == 3  # the server asks for the channel ID first
             assert reply_frames(current, name) == expected, name
+
+
+def first_frame(python: str, serializer: str, frame_type: str) -> type:
+    with (
+        running_server(python, "--frames", serializer, "--frame-type", frame_type) as (uri, _),
+        connect(uri, proxy=None) as connection,
+    ):
+        return type(connection.recv(timeout=10))
+
+
+@pytest.mark.parametrize("frame_type", ["text", "binary"])
+@pytest.mark.parametrize(("serializer", "expected"), [("text", str), ("binary", bytes)])
+def test_endpoint_sends_the_released_kind_of_frame(
+    released_python: str, serializer: str, expected: type, frame_type: str
+) -> None:
+    assert first_frame(released_python, serializer, frame_type) is expected
+    assert first_frame(sys.executable, serializer, frame_type) is expected
 
 
 def request_frames(python: str) -> list[str]:

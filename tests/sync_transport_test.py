@@ -17,6 +17,7 @@ from websockets.asyncio.server import serve
 
 from fastapi_websocket_rpc import ProxyEnabledWebSocketClientHandler, websocket_rpc_client
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
+from fastapi_websocket_rpc.schemas import WebSocketFrameType
 from tests.client_lifecycle_test import mute_peer
 
 if TYPE_CHECKING:
@@ -80,10 +81,9 @@ async def test_transport_can_connect_after_a_failed_attempt() -> None:
     with pytest.raises(ConnectionRefusedError):
         await transport.connect("ws://127.0.0.1:1/ws")
     async with echo_server() as uri:
-        await transport.connect(uri)
-        for message in ("hello", b"\x00\xff"):
-            await transport.send(message)
-            assert await transport.recv() == message
+        await transport.connect(uri, frame_type=WebSocketFrameType.Binary)
+        await transport.send(b"\x00\xff")
+        assert await transport.recv() == b"\x00\xff"
         await transport.close()
 
 

@@ -43,10 +43,9 @@ sends the same headers and cookies to every target.
 - The `websocket-client` transport refuses messages over 1 MiB, like the default transport.
   In 0.1.29 it had no limit. If your server sends bigger messages, pass a higher `max_size`
   in bytes to `WebSocketRpcClient`, or `max_size=None` for no limit.
-- The `websocket-client` transport sends a message that is `bytes` in a binary frame, like the
-  default transport. In 0.1.29 it sent a text frame. If your serializing socket returns `bytes`
-  and the endpoint has the default `frame_type`, return `str` instead. Endpoints of both
-  versions refuse or ignore the other kind of frame.
+- The `websocket-client` transport still sends text frames, also when your serializing socket
+  returns `bytes`. Pass `frame_type=WebSocketFrameType.Binary` to `WebSocketRpcClient` to call
+  an endpoint with that frame type, which was not possible in 0.1.29.
 - Cancelling `async with WebSocketRpcClient(...)` ends the connection attempts at once. In
   0.1.29 the client tried again. A `retry` predicate no longer sees a cancellation.
 - Cancelling a connected client, also in `wait_on_reader()`, sends a close frame and does
@@ -82,13 +81,6 @@ sends the same headers and cookies to every target.
   the exception of the WebSocket library.
 - Each failed attempt logs one warning without a traceback. The transports log nothing when
   `connect` fails.
-
-## Frames of the endpoint
-
-`frame_type` alone decides whether an endpoint sends text or binary frames. In 0.1.29 the type
-of the serialized message could decide. An endpoint with `WebSocketFrameType.Binary` and the
-default serializing socket then answered in text frames, and now answers in binary ones. The
-Python client reads both. Other clients, such as a browser, may have to decode them.
 
 ## Calls and timeouts
 

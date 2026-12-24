@@ -19,6 +19,8 @@ Read [MIGRATION.md](MIGRATION.md) before you update. Peers that run 0.1.x keep w
 - `ConnectionManager.disconnect` can be called twice for the same socket.
 - Clients and endpoints accept `on_error` callbacks. `WebsocketRPCEndpoint` has public
   `register_connect_handler`, `register_disconnect_handler` and `register_error_handler`.
+- The `websocket-client` transport can call an endpoint that accepts binary frames, with
+  `frame_type=WebSocketFrameType.Binary`.
 - The package ships type information.
 
 ## [0.1.29][v29] (2025-05-14)

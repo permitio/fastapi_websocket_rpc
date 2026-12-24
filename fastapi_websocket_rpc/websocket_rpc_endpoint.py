@@ -61,12 +61,13 @@ class WebSocketSimplifier(SimpleWebSocket["Frame", "Frame"]):
 
     @override
     async def send(self, msg: Frame) -> None:
-        """Send one frame in the configured format."""
+        """Send bytes in a binary frame and str in a text frame."""
         try:
-            if self.frame_type == WebSocketFrameType.Binary:
-                await self.websocket.send_bytes(msg if isinstance(msg, bytes) else msg.encode())
+            # As in released versions: clients such as browsers rely on the kind of frame.
+            if isinstance(msg, bytes):
+                await self.websocket.send_bytes(msg)
             else:
-                await self.websocket.send_text(msg if isinstance(msg, str) else msg.decode())
+                await self.websocket.send_text(msg)
         except SOCKET_CLOSED_ERRORS as error:
             raise RpcChannelClosedException("The WebSocket connection is closed.") from error
 
@@ -122,7 +123,8 @@ class WebsocketRPCEndpoint:
         manager: Tracks the open connections, a new ConnectionManager by default.
         on_disconnect: Callbacks that run once when a connection ended.
         on_connect: Callbacks for a new connection. One that fails ends it.
-        frame_type: WebSocket frames to send and to accept.
+        frame_type: WebSocket frames to accept. The serializing socket decides which ones are
+            sent: binary frames if it returns bytes, else text frames.
         serializing_socket_cls: Encodes and decodes the messages on top of the transport.
         rpc_channel_get_remote_id: Ask each client for its channel ID, for
             RpcChannel.get_other_channel_id.
