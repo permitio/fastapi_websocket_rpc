@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from fastapi import FastAPI
 from tenacity import retry_if_exception, stop_after_attempt, wait_fixed, wait_none
 from typing_extensions import override
 from websocket import WebSocket
@@ -17,7 +18,9 @@ from fastapi_websocket_rpc import (
     ProxyEnabledWebSocketClientHandler,
     RpcChannel,
     RpcMethodsBase,
+    RpcUtilityMethods,
     WebSocketRpcClient,
+    WebsocketRPCEndpoint,
     WebSocketsClientHandler,
 )
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException, RpcRefusedError
@@ -26,6 +29,8 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
 
     from websockets.asyncio.server import ServerConnection
+
+    from tests.conftest import Server
 
     Handler = type[WebSocketsClientHandler | ProxyEnabledWebSocketClientHandler]
     Stop = Callable[[WebSocketRpcClient, asyncio.Task[object]], Awaitable[None]]
@@ -190,15 +195,25 @@ async def test_reply_to_the_first_ping_may_be_slow() -> None:
         assert (await client.ping()).result == "pong"
 
 
-async def test_server_that_never_answers_the_first_ping_is_rejected() -> None:
-    async def ignore(ws: ServerConnection) -> None:
-        await ws.wait_closed()
+async def test_server_with_a_slow_on_connect_is_usable(
+    run_server: Server, caplog: pytest.LogCaptureFixture
+) -> None:
+    ready = asyncio.Event()
 
-    async with rpc_peer(ignore) as uri:
-        client = HurriedClient(uri, retry_config=False)
-        with pytest.raises(TimeoutError, match="initial RPC ping"):
-            async with asyncio.timeout(AT_ONCE):
-                await client.__aenter__()
+    async def on_connect(_channel: RpcChannel) -> None:
+        await ready.wait()
+
+    app = FastAPI()
+    WebsocketRPCEndpoint(RpcUtilityMethods(), on_connect=[on_connect]).register_route(app)
+    async with run_server(app) as uri, HurriedClient(uri, retry_config=False) as client:
+        assert not ready.is_set()
+        assert rpc_messages(caplog) == ["The server has not answered the first RPC ping yet"]
+        call = asyncio.create_task(client.call("echo", {"text": "hello"}))
+        await asyncio.sleep(0.05)
+        ready.set()
+        assert (await call).result == "hello"
+        assert (await client.ping()).result == "pong"
+    assert len(rpc_messages(caplog)) == 1
 
 
 @both_handlers

@@ -687,13 +687,16 @@ class WebSocketRpcClient:
             await self.channel.close(INTERNAL_ERROR, "keep-alive failed")
 
     async def wait_on_rpc_ready(self) -> None:
-        """Reject a connected socket that does not acknowledge an RPC ping in time."""
+        """Wait until the server answers an RPC ping, for 5 seconds at most.
+
+        It answers after its on_connect callbacks, which may take longer than that.
+        """
         limit = self.WAIT_FOR_INITIAL_CONNECTION * self.MAX_CONNECTION_ATTEMPTS
         try:
             async with asyncio.timeout(limit):
                 await self._ping(timeout=None)
-        except TimeoutError as error:
-            raise TimeoutError("The server did not acknowledge the initial RPC ping.") from error
+        except TimeoutError:
+            get_logger("RPC_CLIENT").warning("The server has not answered the first RPC ping yet")
 
     async def ping(self) -> RpcResponse[Any]:
         """Send an RPC health check and verify the reply."""

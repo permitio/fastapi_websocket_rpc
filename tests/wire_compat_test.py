@@ -116,6 +116,12 @@ def test_scenario(pythons: tuple[str, str], scenario: str, expected: object) -> 
     assert exchange(pythons, scenario) == expected
 
 
+def test_slow_on_connect(pythons: tuple[str, str]) -> None:
+    server, client = pythons
+    with running_server(server, "--connect-seconds", "1") as (uri, _):
+        assert run_client(client, "slow_on_connect", uri) == "connected"
+
+
 def test_nested_calls(released_python: str) -> None:
     """The side that nests is this checkout, because the released one cannot."""
     assert exchange((sys.executable, released_python), "nested_on_server") == "nested"

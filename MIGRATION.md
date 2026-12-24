@@ -54,8 +54,8 @@ sends the same headers and cookies to every target.
   `asyncio.to_thread` shares.
 - `close()` in another task ends the attempts too. The task that connects gets
   `RpcChannelClosedException`.
-- An attempt fails with `TimeoutError` if the server does not answer the first RPC ping
-  within 5 seconds. In 0.1.29 the client went on as if it were connected.
+- If the server does not answer the first RPC ping within 5 seconds, the client logs a
+  warning and goes on, as in 0.1.29. It now sends one ping, not one per second.
 - If the connection closes while the `on_connect` callbacks run, they are cancelled and the
   attempt fails with `RpcChannelClosedException`.
 - A failed keep-alive ping closes the connection with 1011. The ping fails after
@@ -77,8 +77,6 @@ sends the same headers and cookies to every target.
   `timeout=None` for a call that may take longer.
 - `WebsocketRPCEndpoint` accepts `default_response_timeout` for the calls of the server to its
   clients. The same keyword of `main_loop` still overrides it.
-- An attempt to connect fails with `TimeoutError` when the server answers none of the first
-  pings. In 0.1.29 the client went on as if connected.
 - `RpcChannelClosedException` is an `RpcException`, so `except RpcException` catches it too.
 
 ## Names and attributes

@@ -277,6 +277,10 @@ async def keep_alive(client: WebSocketRpcClient) -> object:
     return client.channel.isClosed()
 
 
+async def slow_on_connect(client: WebSocketRpcClient) -> object:
+    return (await client.other.echo(text="connected")).result
+
+
 async def channel_ids(client: WebSocketRpcClient) -> object:
     own = await eventually(client, "peer_channel_id")
     other = (await client.call("_get_channel_id_")).result
@@ -350,6 +354,7 @@ SCENARIOS: "dict[str, Callable[[WebSocketRpcClient], Awaitable[object]]]" = {
         nested_on_server,
         nested_on_client,
         keep_alive,
+        slow_on_connect,
         channel_ids,
         client_burst,
         server_burst,
@@ -380,6 +385,8 @@ async def run_client(options: argparse.Namespace) -> object:
                 print("connected", flush=True)
                 await client.channel.wait_until_closed()
         return "reconnected"
+    if options.scenario == "slow_on_connect":
+        WebSocketRpcClient.WAIT_FOR_INITIAL_CONNECTION = 0.05
     async with WebSocketRpcClient(
         options.uri,
         PeerMethods(),
@@ -400,10 +407,13 @@ async def save_peer_id(channel: "RpcChannel") -> None:
 
 
 def run_server(options: argparse.Namespace) -> None:
+    async def wait(_channel: "RpcChannel") -> None:
+        await asyncio.sleep(options.connect_seconds)
+
     app = FastAPI()
     WebsocketRPCEndpoint(
         PeerMethods(),
-        on_connect=[save_peer_id],
+        on_connect=[save_peer_id, wait],
         frame_type=WebSocketFrameType(options.frames),
         serializing_socket_cls=SOCKETS[options.frames],
         rpc_channel_get_remote_id=True,
@@ -422,6 +432,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     server = commands.add_parser("server")
     server.add_argument("--port", type=int, default=0)
+    server.add_argument("--connect-seconds", type=float, default=0)
     client = commands.add_parser("client")
     client.add_argument("scenario", choices=[*SCENARIOS, "reconnect"])
     client.add_argument("uri")
