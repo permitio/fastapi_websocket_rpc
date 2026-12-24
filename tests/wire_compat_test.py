@@ -24,7 +24,8 @@ if TYPE_CHECKING:
 
 RELEASED = "fastapi-websocket-rpc[websocket-client]==0.1.29"
 # Dependencies of the time when the package was released, as its installations have them.
-RELEASED_BEFORE = "2025-05-15"
+# Pydantic has wheels for Python 3.14 since October 2025.
+RELEASED_BEFORE = "2025-05-15" if sys.version_info < (3, 14) else "2025-11-15"
 PEER = Path(__file__).with_name("wire_peer.py")
 
 pytestmark = [pytest.mark.wire_compat, pytest.mark.timeout(120)]
