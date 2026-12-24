@@ -93,10 +93,10 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         return frame or None
 
     @override
-    async def close(self, code: int = 1000) -> None:
+    async def close(self, code: int = 1000, reason: str = "") -> None:
         """Close the optional synchronous client off the event loop."""
         if self._websocket is not None:
-            await asyncio.to_thread(self._websocket.close, code)
+            await asyncio.to_thread(self._websocket.close, code, reason.encode())
 
 
 class WebSocketsClientHandler(SimpleWebSocket["Frame", "Frame"]):
@@ -134,10 +134,10 @@ class WebSocketsClientHandler(SimpleWebSocket["Frame", "Frame"]):
             return None
 
     @override
-    async def close(self, code: int = 1000) -> None:
+    async def close(self, code: int = 1000, reason: str = "") -> None:
         """Close the connection if it was opened."""
         if self._websocket is not None:
-            await self._websocket.close(code)
+            await self._websocket.close(code, reason)
 
 
 def isNotForbbiden(value: BaseException) -> bool:

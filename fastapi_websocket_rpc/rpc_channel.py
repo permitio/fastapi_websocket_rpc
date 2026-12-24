@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable
+from contextvars import ContextVar
 from inspect import Signature, getmembers, ismethod, signature
 from typing import TYPE_CHECKING, Any, get_type_hints
 
@@ -17,6 +18,11 @@ from fastapi_websocket_rpc.utils import gen_uid
 if TYPE_CHECKING:
     from fastapi_websocket_rpc.rpc_methods import RpcMethodsBase
     from fastapi_websocket_rpc.simplewebsocket import SimpleWebSocket
+
+POLICY_VIOLATION = 1008
+INTERNAL_ERROR = 1011
+# A close frame has 125 bytes, two of them for the code.
+MAX_CLOSE_REASON_BYTES = 123
 
 
 class DEFAULT_TIMEOUT:
@@ -35,7 +41,24 @@ class RpcChannelClosedException(RpcException):
     """The channel closed before a response arrived."""
 
 
-class UnknownMethodException(RpcException):
+class RpcRefusedError(RpcException):
+    """Refuse the peer: end the connection and tell the peer why.
+
+    Raise it from an exposed method, an on_connect or an on_error callback.
+
+    Args:
+        reason: Text for the peer. It is also logged. A close frame carries at most
+            123 UTF-8 bytes of it.
+        code: WebSocket status code of the close frame.
+    """
+
+    def __init__(self, reason: str, code: int = POLICY_VIOLATION) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.code = code
+
+
+class UnknownMethodException(RpcRefusedError):
     """A requested method was not exposed."""
 
 
@@ -92,9 +115,28 @@ OnDisconnectCallback = Callable[["RpcChannel"], Awaitable[object]]
 OnErrorCallback = Callable[["RpcChannel", Exception], Awaitable[object]]
 Timeout = float | None | type[DEFAULT_TIMEOUT]
 
+# The channel whose disconnect callbacks the current task belongs to.
+_disconnecting: ContextVar[RpcChannel | None] = ContextVar("_disconnecting", default=None)
+
+
+def _cut_reason(reason: str) -> str:
+    encoded = reason.encode(errors="replace")[:MAX_CLOSE_REASON_BYTES]
+    return encoded.decode(errors="ignore")
+
+
+def _first_error(group: ExceptionGroup[Exception]) -> Exception:
+    error = group.exceptions[0]
+    return _first_error(error) if isinstance(error, ExceptionGroup) else error
+
 
 class RpcChannel:
-    """Dispatch local methods and correlate responses for a single WebSocket connection."""
+    """Dispatch local methods and correlate responses for a single WebSocket connection.
+
+    Attributes:
+        close_code: WebSocket status code the connection ended with. None while it is open,
+            and when the transport does not know it.
+        close_reason: Reason the connection ended with, None in the same cases.
+    """
 
     def __init__(
         self,
@@ -119,6 +161,9 @@ class RpcChannel:
         self._disconnect_handlers: list[OnDisconnectCallback] = []
         self._error_handlers: list[OnErrorCallback] = []
         self._closed = asyncio.Event()
+        self._disconnect_task: asyncio.Task[None] | None = None
+        self.close_code: int | None = None
+        self.close_reason: str | None = None
         self._context = kwargs
 
     @property
@@ -153,13 +198,33 @@ class RpcChannel:
         """Receive a decoded message from the transport."""
         return await self.socket.recv()
 
-    async def close(self) -> None:
-        """Close the transport and wake waiting callers."""
-        if not self.isClosed():
-            try:
-                await self.socket.close()
-            finally:
-                await self.on_disconnect()
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        """Wake waiting callers, close the transport and wait for the disconnect callbacks.
+
+        Closing a closed channel only waits for its disconnect callbacks.
+
+        Args:
+            code: WebSocket status code for the peer.
+            reason: Text for the peer, cut to 123 UTF-8 bytes.
+        """
+        try:
+            if not self.isClosed():
+                reason = _cut_reason(reason)
+                self._mark_closed(code, reason)
+                await self.socket.close(code, reason)
+        finally:
+            await self.on_disconnect()
+
+    def _mark_closed(self, code: int | None, reason: str | None) -> None:
+        if self.isClosed():
+            return
+        if self.socket.close_code is not None:
+            code, reason = self.socket.close_code, self.socket.close_reason
+        self.close_code = code
+        self.close_reason = reason
+        self._closed.set()
+        for promise in self.requests.values():
+            promise.set()
 
     def isClosed(self) -> bool:
         """Return whether this channel has disconnected."""
@@ -174,6 +239,8 @@ class RpcChannel:
 
         Keep requests ordered in one worker. Bound the backlog so an unresponsive
         handler cannot result in unbounded memory use or task creation.
+
+        An error of a method or a connect callback closes the channel, then is raised here.
         """
         requests: asyncio.Queue[RpcRequest] = asyncio.Queue(maxsize=16)
 
@@ -183,17 +250,44 @@ class RpcChannel:
             while True:
                 await self._dispatch(await requests.get())
 
-        async with asyncio.TaskGroup() as tasks:
-            worker = tasks.create_task(dispatch_requests())
-            try:
-                while (data := await self.receive()) is not None:
-                    await self._process_message(data, requests)
-            finally:
-                worker.cancel()
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                worker = tasks.create_task(dispatch_requests())
+                try:
+                    while (data := await self.receive()) is not None:
+                        await self._process_message(data, requests)
+                finally:
+                    worker.cancel()
+        except ExceptionGroup as group:
+            error = _first_error(group)
+        else:
+            return
+        await self._close_after(error)
+        raise error
+
+    async def _close_after(self, error: Exception) -> None:
+        """Tell the peer why ``error`` ends the connection, without the text of the error."""
+        if self.isClosed():
+            return
+        if isinstance(error, RpcRefusedError):
+            code, reason = error.code, error.reason
+            summary = f"RPC connection refused ({code}): {_cut_reason(reason)!r}"
+        else:
+            code, reason = INTERNAL_ERROR, "internal error"
+            summary = f"RPC connection failed ({type(error).__name__})"
+        get_logger("RPC_CHANNEL").warning(summary)
+        await self.close(code, reason)
 
     async def on_message(self, data: object) -> None:
-        """Dispatch a decoded RPC envelope and notify handlers of processing errors."""
-        await self._process_message(data, None)
+        """Dispatch a decoded RPC envelope.
+
+        An error is passed to the error callbacks, closes the channel and is raised.
+        """
+        try:
+            await self._process_message(data, None)
+        except Exception as error:
+            await self._close_after(error)
+            raise
 
     async def _process_message(
         self, data: object, requests: asyncio.Queue[RpcRequest] | None
@@ -215,12 +309,20 @@ class RpcChannel:
     async def _dispatch(self, message: RpcRequest) -> None:
         try:
             await self.on_request(message)
-        except ValidationError as error:
-            get_logger("RPC_CHANNEL").warning("RPC result validation failed")
-            await self.on_error(error)
         except Exception as error:
-            await self.on_error(error)
+            await self._notify_error(error)
             raise
+
+    async def _notify_error(self, error: Exception) -> None:
+        """Run the error callbacks, which can only replace ``error`` by a refusal."""
+        try:
+            await self.on_error(error)
+        except RpcRefusedError:
+            raise
+        except Exception as failure:  # noqa: BLE001 - the first error ends the connection.
+            get_logger("RPC_CHANNEL").error(
+                f"An RPC error callback failed ({type(failure).__name__})"
+            )
 
     def register_connect_handler(self, coros: Iterable[OnConnectCallback] | None = None) -> None:
         """Register callbacks for a new connection."""
@@ -258,16 +360,32 @@ class RpcChannel:
         return response.result
 
     async def on_disconnect(self) -> None:
-        """Release waiting callers and notify handlers once per connection."""
-        if self.isClosed():
-            return
-        self._closed.set()
-        for promise in self.requests.values():
-            promise.set()
+        """Release waiting callers and run the disconnect callbacks once per connection.
+
+        Every caller waits until the callbacks end, except a callback itself. They finish
+        even if a caller is cancelled. A callback that fails is logged.
+        """
+        self._mark_closed(None, None)
+        if self._disconnect_task is None:
+            self._disconnect_task = asyncio.create_task(self._run_disconnect_handlers())
+        if _disconnecting.get() is not self:
+            await asyncio.shield(self._disconnect_task)
+
+    async def _run_disconnect_handlers(self) -> None:
+        _disconnecting.set(self)
         if self._remote_id is not None:
             self._remote_id.cancel()
             await asyncio.gather(self._remote_id, return_exceptions=True)
-        await self.on_handler_event(self._disconnect_handlers, self)
+
+        async def run(callback: OnDisconnectCallback) -> None:
+            try:
+                await callback(self)
+            except Exception as error:  # noqa: BLE001 - the other callbacks must still run.
+                get_logger("RPC_CHANNEL").error(
+                    f"An RPC disconnect callback failed ({type(error).__name__})"
+                )
+
+        await asyncio.gather(*(run(callback) for callback in self._disconnect_handlers))
 
     async def on_error(self, error: Exception) -> None:
         """Notify observers of an incoming RPC error."""

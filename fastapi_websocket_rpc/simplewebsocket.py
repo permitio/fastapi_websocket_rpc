@@ -16,6 +16,16 @@ Incoming = TypeVar("Incoming")
 class SimpleWebSocket(ABC, Generic[Outgoing, Incoming]):
     """Minimal socket interface used by the RPC channel and transports."""
 
+    @property
+    def close_code(self) -> int | None:
+        """WebSocket status code the connection ended with, None while open or if unknown."""
+        return None
+
+    @property
+    def close_reason(self) -> str | None:
+        """Reason the connection ended with, None while open or if unknown."""
+        return None
+
     @abstractmethod
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
         """Open the transport with the supplied connection options."""
@@ -29,8 +39,11 @@ class SimpleWebSocket(ABC, Generic[Outgoing, Incoming]):
         """Receive one message or return None on disconnect."""
 
     @abstractmethod
-    async def close(self, code: int = 1000) -> None:
-        """Close the transport with a WebSocket status code."""
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        """Close the transport with a WebSocket status code and a reason for the peer.
+
+        Closing a transport that is closed already does nothing.
+        """
 
 
 Frame = str | bytes
@@ -42,6 +55,18 @@ class JsonSerializingWebSocket(SimpleWebSocket["RpcMessage", object]):
 
     def __init__(self, websocket: Transport) -> None:
         self._websocket = websocket
+
+    @property
+    @override
+    def close_code(self) -> int | None:
+        """Status code of the wrapped transport."""
+        return self._websocket.close_code
+
+    @property
+    @override
+    def close_reason(self) -> str | None:
+        """Close reason of the wrapped transport."""
+        return self._websocket.close_reason
 
     @override
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
@@ -66,6 +91,6 @@ class JsonSerializingWebSocket(SimpleWebSocket["RpcMessage", object]):
         return None if msg is None else self._deserialize(msg)
 
     @override
-    async def close(self, code: int = 1000) -> None:
+    async def close(self, code: int = 1000, reason: str = "") -> None:
         """Close the wrapped transport."""
-        await self._websocket.close(code)
+        await self._websocket.close(code, reason)

@@ -1,0 +1,213 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import TYPE_CHECKING, cast
+
+import pytest
+from fastapi import FastAPI
+from typing_extensions import override
+from websockets.asyncio.client import connect
+
+from fastapi_websocket_rpc import (
+    RpcChannel,
+    RpcException,
+    RpcMethodsBase,
+    RpcRefusedError,
+    WebSocketRpcClient,
+    WebsocketRPCEndpoint,
+    WebSocketsClientHandler,
+)
+from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket
+from tests.channel_test import Socket
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from websockets.asyncio.client import ClientConnection
+
+    from tests.conftest import Server
+
+PRIVATE = "detail for the operator only"
+
+
+class Methods(RpcMethodsBase):
+    async def refuse(self, reason: str, code: int = 1008) -> None:
+        raise RpcRefusedError(reason, code)
+
+    async def fail(self) -> None:
+        raise RuntimeError(PRIVATE)
+
+    async def answer_with_the_wrong_type(self) -> int:
+        return cast("int", cast("object", "text"))
+
+    async def leave(self) -> None:
+        await self.channel.close(4000, "bye")
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name.startswith("fastapi_ws_rpc") and record.levelno >= logging.WARNING
+    ]
+
+
+async def _closed_with(ws: ClientConnection) -> tuple[int | None, str]:
+    await asyncio.wait_for(ws.wait_closed(), 3)
+    return ws.close_code, ws.close_reason or ""
+
+
+def test_refusal_is_a_public_rpc_exception() -> None:
+    error = RpcRefusedError("no access")
+    assert isinstance(error, RpcException)
+    assert (error.reason, error.code, str(error)) == ("no access", 1008, "no access")
+    assert RpcRefusedError("later", 1013).code == 1013
+
+
+@pytest.mark.parametrize(
+    ("request_json", "expected"),
+    [
+        ('{"method":"refuse","arguments":{"reason":"no access"}}', (1008, "no access")),
+        ('{"method":"refuse","arguments":{"reason":"later","code":1013}}', (1013, "later")),
+        ('{"method":"fail"}', (1011, "internal error")),
+        ('{"method":"fail","arguments":{"wrong":1}}', (1011, "internal error")),
+        ('{"method":"answer_with_the_wrong_type"}', (1011, "internal error")),
+        ('{"method":"unknown"}', (1008, "The requested RPC method is not available.")),
+        ('{"method":"leave"}', (4000, "bye")),
+    ],
+)
+async def test_peer_and_callbacks_learn_why_the_connection_ended(
+    run_server: Server,
+    caplog: pytest.LogCaptureFixture,
+    request_json: str,
+    expected: tuple[int, str],
+) -> None:
+    ended: list[tuple[int | None, str | None]] = []
+
+    async def on_disconnect(channel: RpcChannel) -> None:
+        ended.append((channel.close_code, channel.close_reason))
+
+    app = FastAPI()
+    WebsocketRPCEndpoint(Methods(), on_disconnect=[on_disconnect]).register_route(app)
+    async with run_server(app) as uri, connect(uri) as ws:
+        await ws.send(f'{{"request":{request_json}}}')
+        assert await _closed_with(ws) == expected
+    assert ended == [expected]
+    assert len(_warnings(caplog)) == (0 if expected[0] == 4000 else 1)
+    assert PRIVATE not in caplog.text
+
+
+@pytest.mark.parametrize("reason", ["a" * 200, "é" * 100, "a" + "🙂" * 50, "\ud800" * 200])
+async def test_long_reason_is_cut_on_a_character_boundary(run_server: Server, reason: str) -> None:
+    async def refuse(_channel: RpcChannel) -> None:
+        raise RpcRefusedError(reason)
+
+    app = FastAPI()
+    WebsocketRPCEndpoint(on_connect=[refuse]).register_route(app)
+    async with run_server(app) as uri, connect(uri) as ws:
+        code, received = await _closed_with(ws)
+    assert code == 1008
+    assert 119 < len(received.encode()) <= 123
+    assert reason.encode(errors="replace").decode().startswith(received)
+
+
+async def test_error_callback_can_choose_the_refusal(run_server: Server) -> None:
+    async def on_error(_channel: RpcChannel, error: Exception) -> None:
+        if isinstance(error, RuntimeError):
+            raise RpcRefusedError("the quota is used up", 1013) from error
+
+    app = FastAPI()
+    WebsocketRPCEndpoint(Methods(), on_error=[on_error]).register_route(app)
+    async with run_server(app) as uri, connect(uri) as ws:
+        await ws.send('{"request":{"method":"fail"}}')
+        assert await _closed_with(ws) == (1013, "the quota is used up")
+
+
+async def test_broken_error_callback_keeps_the_original_refusal(
+    run_server: Server, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def on_error(_channel: RpcChannel, _error: Exception) -> None:
+        raise RuntimeError(PRIVATE)
+
+    app = FastAPI()
+    WebsocketRPCEndpoint(Methods(), on_error=[on_error]).register_route(app)
+    async with run_server(app) as uri, connect(uri) as ws:
+        await ws.send('{"request":{"method":"refuse","arguments":{"reason":"no access"}}}')
+        assert await _closed_with(ws) == (1008, "no access")
+    assert PRIVATE not in caplog.text
+
+
+async def test_client_refuses_the_server_and_reports_the_error(run_server: Server) -> None:
+    ended = asyncio.get_running_loop().create_future()
+
+    class Provoker(RpcMethodsBase):
+        async def provoke(self) -> None:
+            await self.channel.async_call("refuse", {"reason": "not from you"})
+
+    async def on_disconnect(channel: RpcChannel) -> None:
+        ended.set_result((channel.close_code, channel.close_reason))
+
+    app = FastAPI()
+    WebsocketRPCEndpoint(Provoker(), on_disconnect=[on_disconnect]).register_route(app)
+    async with (
+        run_server(app) as uri,
+        WebSocketRpcClient(uri, Methods(), retry_config=False) as client,
+    ):
+        await client.channel.async_call("provoke")
+        with pytest.raises(RpcRefusedError, match="not from you"):
+            await client.wait_on_reader()
+        assert client.channel.isClosed()
+        assert (client.channel.close_code, client.channel.close_reason) == (1008, "not from you")
+        assert await asyncio.wait_for(ended, 3) == (1008, "not from you")
+
+
+async def test_registered_callbacks_join_those_of_the_constructor(run_server: Server) -> None:
+    events: list[str] = []
+
+    def record(name: str) -> Callable[..., Awaitable[None]]:
+        async def callback(*_args: object) -> None:
+            events.append(name)
+
+        return callback
+
+    app = FastAPI()
+    endpoint = WebsocketRPCEndpoint(
+        Methods(),
+        # A one-shot iterable must serve every connection.
+        on_connect=iter([record("connect 1")]),
+        on_disconnect=iter([record("disconnect 1")]),
+        on_error=iter([record("error 1")]),
+    )
+    endpoint.register_connect_handler([record("connect 2")])
+    endpoint.register_disconnect_handler([record("disconnect 2")])
+    endpoint.register_error_handler([record("error 2")])
+    endpoint.register_route(app)
+    expected = ["connect 1", "connect 2", "error 1", "error 2", "disconnect 1", "disconnect 2"]
+    async with run_server(app) as uri:
+        for _ in range(2):
+            async with connect(uri) as ws:
+                await ws.send('{"request":{"method":"fail"}}')
+                await _closed_with(ws)
+    assert events == expected * 2
+
+
+async def test_transport_properties_default_to_none_and_are_forwarded() -> None:
+    class Ended(WebSocketsClientHandler):
+        @property
+        @override
+        def close_code(self) -> int | None:
+            return 1001
+
+        @property
+        @override
+        def close_reason(self) -> str | None:
+            return "restart"
+
+    assert (Socket().close_code, Socket().close_reason) == (None, None)
+    wrapped = JsonSerializingWebSocket(Ended())
+    assert (wrapped.close_code, wrapped.close_reason) == (1001, "restart")
+    channel = RpcChannel(RpcMethodsBase(), wrapped)
+    assert (channel.close_code, channel.close_reason) == (None, None)
+    await channel.on_disconnect()
+    assert (channel.close_code, channel.close_reason) == (1001, "restart")

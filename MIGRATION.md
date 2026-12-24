@@ -28,5 +28,27 @@ The client and endpoint accept `on_error=[callback]`. Use an async callback that
 and avoid storing peer input. Configure a response timeout where a missing reply would
 otherwise block a caller indefinitely.
 
+## How a connection ends
+
+An error of an exposed method or of an `on_connect` callback closes the connection. The peer
+gets a close frame. Raise `RpcRefusedError(reason, code=1008)` to choose what it says. An
+unknown method is a refusal too. Any other error closes with 1011 and the reason
+`internal error`. This includes a return value that does not match the return annotation,
+which 0.1.29 only logged. The peer never sees the text of the exception. Each closed
+connection logs one warning.
+
+- `RpcChannel.close(code, reason)` accepts a status code and a reason. `close_code` and
+  `close_reason` tell why a connection ended, also in the `on_disconnect` callbacks.
+- `isClosed()` is true as soon as closing starts.
+- A custom `SimpleWebSocket` must accept `close(code, reason)`. Override its `close_code` and
+  `close_reason` properties to report them.
+- The `on_disconnect` callbacks run once. One that fails is logged and does not stop the
+  others. `close()` waits for them, even if another task closed the channel first.
+- An `on_error` callback that fails is logged. It can raise `RpcRefusedError` to choose the
+  close frame.
+- `RpcChannel.on_message` closes the channel after an error, then raises it.
+- Use `register_connect_handler`, `register_disconnect_handler` and `register_error_handler`
+  to add callbacks to an existing `WebsocketRPCEndpoint`.
+
 Test both sides of a call, including authentication failures, callback delivery and
 disconnects. The [examples](examples/) include a custom route and a client that sends headers.

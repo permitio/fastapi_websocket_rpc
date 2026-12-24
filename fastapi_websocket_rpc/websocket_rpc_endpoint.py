@@ -3,11 +3,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocketState
 from typing_extensions import override
 
 from fastapi_websocket_rpc.connection_manager import ConnectionManager
 from fastapi_websocket_rpc.logger import get_logger
 from fastapi_websocket_rpc.rpc_channel import (
+    INTERNAL_ERROR,
     OnConnectCallback,
     OnDisconnectCallback,
     OnErrorCallback,
@@ -32,6 +34,20 @@ class WebSocketSimplifier(SimpleWebSocket["Frame", "Frame"]):
     ) -> None:
         self.websocket = websocket
         self.frame_type = frame_type
+        self._close_code: int | None = None
+        self._close_reason: str | None = None
+
+    @property
+    @override
+    def close_code(self) -> int | None:
+        """Status code of the close frame, from either side."""
+        return self._close_code
+
+    @property
+    @override
+    def close_reason(self) -> str | None:
+        """Reason of the close frame, from either side."""
+        return self._close_reason
 
     @override
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
@@ -52,13 +68,21 @@ class WebSocketSimplifier(SimpleWebSocket["Frame", "Frame"]):
             if self.frame_type == WebSocketFrameType.Binary:
                 return await self.websocket.receive_bytes()
             return await self.websocket.receive_text()
-        except WebSocketDisconnect:
+        except WebSocketDisconnect as disconnect:
+            if self._close_code is None:
+                self._close_code, self._close_reason = disconnect.code, disconnect.reason
             return None
 
     @override
-    async def close(self, code: int = 1000) -> None:
-        """Send a close frame to the peer."""
-        await self.websocket.close(code)
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        """Send a close frame to the peer, unless the connection is closed already."""
+        if WebSocketState.DISCONNECTED in (
+            self.websocket.application_state,
+            self.websocket.client_state,
+        ):
+            return
+        self._close_code, self._close_reason = code, reason
+        await self.websocket.close(code, reason)
 
 
 class WebsocketRPCEndpoint:
@@ -80,12 +104,30 @@ class WebsocketRPCEndpoint:
     ) -> None:
         self.manager = manager if manager is not None else ConnectionManager()
         self.methods = methods if methods is not None else RpcMethodsBase()
-        self._on_disconnect = on_disconnect
-        self._on_connect = on_connect
-        self._on_error = on_error
+        self._on_disconnect = list(on_disconnect or [])
+        self._on_connect = list(on_connect or [])
+        self._on_error = list(on_error or [])
         self._frame_type = frame_type
         self._serializing_socket_cls = serializing_socket_cls
         self._rpc_channel_get_remote_id = rpc_channel_get_remote_id
+
+    def register_connect_handler(self, callbacks: Iterable[OnConnectCallback]) -> None:
+        """Add callbacks that run with the channel of every new connection.
+
+        One that raises ends the connection. RpcRefusedError also tells the peer why.
+        """
+        self._on_connect.extend(callbacks)
+
+    def register_disconnect_handler(self, callbacks: Iterable[OnDisconnectCallback]) -> None:
+        """Add callbacks that run once with the channel of every connection that ended."""
+        self._on_disconnect.extend(callbacks)
+
+    def register_error_handler(self, callbacks: Iterable[OnErrorCallback]) -> None:
+        """Add callbacks that run with the channel and the error of a failed message.
+
+        One that raises RpcRefusedError chooses what the peer is told.
+        """
+        self._on_error.extend(callbacks)
 
     async def main_loop(
         self, websocket: WebSocket, client_id: str | None = None, **kwargs: Any
@@ -114,9 +156,12 @@ class WebsocketRPCEndpoint:
             channel.register_error_handler(self._on_error)
             await channel.serve(connect=True)
         except Exception as error:  # noqa: BLE001 - isolate failures to this connection.
-            reason = error.exceptions[0] if isinstance(error, ExceptionGroup) else error
-            get_logger("RPC_ENDPOINT").warning(f"RPC connection failed ({type(reason).__name__})")
-            await websocket.close(code=1011)
+            # The channel logs its own failures and closes the connection.
+            if channel is None:
+                get_logger("RPC_ENDPOINT").warning(
+                    f"RPC connection failed ({type(error).__name__})"
+                )
+                await websocket.close(INTERNAL_ERROR, "internal error")
         finally:
             if channel is None:
                 self.manager.disconnect(websocket)

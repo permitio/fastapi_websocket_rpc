@@ -34,7 +34,7 @@ class Socket(SimpleWebSocket[RpcMessage, object]):
         return None
 
     @override
-    async def close(self, code: int = 1000) -> None:
+    async def close(self, code: int = 1000, reason: str = "") -> None:
         pass
 
 
