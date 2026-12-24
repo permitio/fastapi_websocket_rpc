@@ -99,6 +99,10 @@ Give the client its own `RpcMethodsBase` subclass with an async method such as
 `await self.channel.other.progress(percent=50)`. The channel pairs each response
 with its request ID, so the two sides can have several calls in flight.
 
+Calls can go one level deep. While a server method waits for `progress`, the server runs no
+other request of this client. If `progress` called the server and waited, both sides would wait
+until a timeout. Requests also wait until the `on_connect` callbacks of the endpoint end.
+
 The [bidirectional examples][examples] show how to use
 `on_connect` and callbacks. For a topic-based messaging API, see
 [FastAPI WebSocket Pub/Sub][pubsub].
