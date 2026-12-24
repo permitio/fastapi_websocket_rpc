@@ -21,6 +21,7 @@ from fastapi_websocket_rpc import (
     rpc_channel,
 )
 from tests.channel_test import Socket
+from tests.conftest import library_tasks
 
 if TYPE_CHECKING:
     from fastapi_websocket_rpc.schemas import RpcMessage
@@ -45,15 +46,11 @@ class Life:
         self.disconnected.append(channel)
 
     async def _route(self, websocket: WebSocket) -> None:
-        before = asyncio.all_tasks()
+        before = library_tasks()
         self.loop_task = asyncio.create_task(self.endpoint.main_loop(websocket))
         self.started.set()
         await asyncio.wait([self.loop_task])
-        self.left_behind = {
-            task
-            for task in asyncio.all_tasks() - before
-            if "fastapi_websocket_rpc" in str(task.get_coro())
-        }
+        self.left_behind = library_tasks() - before
         self.ended.set()
 
     async def wait(self) -> None:

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from socket import socket
 from typing import TYPE_CHECKING, Literal
 
@@ -16,6 +18,29 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
 
     Server = Callable[..., AbstractAsyncContextManager[str]]
+
+
+def library_tasks() -> set[asyncio.Task[object]]:
+    """Return the running tasks whose coroutine belongs to the library."""
+    return {
+        task
+        for task in asyncio.all_tasks()
+        if (code := getattr(task.get_coro(), "cr_code", None)) is not None
+        and Path(code.co_filename).parent.name == "fastapi_websocket_rpc"
+    }
+
+
+@pytest.fixture(autouse=True)
+async def leave_nothing_behind(caplog: pytest.LogCaptureFixture) -> AsyncGenerator[None]:
+    """Fail a test that leaves a task of the library, or an error that nobody handled."""
+    yield
+    assert library_tasks() == set()
+    errors = [
+        record.getMessage()
+        for record in caplog.get_records("call")
+        if record.name == "asyncio" and record.levelno >= logging.ERROR
+    ]
+    assert errors == []
 
 
 class PromptServer(uvicorn.Server):
