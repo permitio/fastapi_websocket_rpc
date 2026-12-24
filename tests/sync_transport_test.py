@@ -17,6 +17,7 @@ from websockets.asyncio.server import serve
 
 from fastapi_websocket_rpc import ProxyEnabledWebSocketClientHandler, websocket_rpc_client
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
+from tests.client_lifecycle_test import mute_peer
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -134,3 +135,53 @@ async def test_host_that_stops_answering_is_a_lost_connection() -> None:
             await transport.send("hello")
         assert await transport.recv() is None
         assert transport.close_code == 1006
+
+
+async def test_answered_pings_keep_an_idle_connection() -> None:
+    transport = ProxyEnabledWebSocketClientHandler()
+    async with echo_server() as uri:
+        await transport.connect(uri, ping_interval=0.05, ping_timeout=0.2)
+        reading = asyncio.create_task(transport.recv())
+        await asyncio.sleep(0.6)
+        await transport.send("late")
+        assert await reading == "late"
+        await transport.close()
+
+
+async def test_pings_need_no_answer_while_nothing_reads() -> None:
+    transport = ProxyEnabledWebSocketClientHandler()
+    async with echo_server() as uri:
+        await transport.connect(uri, ping_interval=0.05, ping_timeout=0.05)
+        await asyncio.sleep(0.4)
+        await transport.send("late")
+        assert await transport.recv() == "late"
+        await transport.close()
+
+
+@pytest.mark.parametrize("options", [{}, {"ping_interval": 0.1, "ping_timeout": 0.1}])
+async def test_peer_that_answers_no_ping_ends_the_connection(
+    monkeypatch: pytest.MonkeyPatch, options: dict[str, float]
+) -> None:
+    if not options:
+        monkeypatch.setattr(websocket_rpc_client, "PING_INTERVAL", 0.1)
+        monkeypatch.setattr(websocket_rpc_client, "PING_TIMEOUT", 0.1)
+    transport = ProxyEnabledWebSocketClientHandler()
+    async with mute_peer(handshake=True) as peer, asyncio.timeout(2):
+        await transport.connect(peer.uri, **options)
+        assert await transport.recv() is None
+        assert (transport.close_code, transport.close_reason) == (1011, "keepalive ping timeout")
+        await peer.closed.wait()
+
+
+async def test_pings_can_be_turned_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(websocket_rpc_client, "PING_TIMEOUT", 0.05)
+    monkeypatch.setattr(websocket_rpc_client, "CLOSE_TIMEOUT", 0.05)
+    transport = ProxyEnabledWebSocketClientHandler()
+    async with mute_peer(handshake=True) as peer:
+        await transport.connect(peer.uri, ping_interval=None)
+        reading = asyncio.create_task(transport.recv())
+        await asyncio.wait({reading}, timeout=0.3)
+        assert not reading.done()
+        assert not peer.reached.is_set()
+        reading.cancel()
+        await transport.close()

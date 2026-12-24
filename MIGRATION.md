@@ -53,7 +53,11 @@ sends the same headers and cookies to every target.
 - With the `websocket-client` transport, `timeout` limits only the opening handshake, by
   default to 10 seconds. In 0.1.29 there was no default, and the option also ended the
   reader of a connection that was idle for that long.
-- Each `websocket-client` connection uses up to three threads of its own, not those that
+- The `websocket-client` transport sends a WebSocket ping every 20 seconds and ends the
+  connection with 1011 when nothing arrives for 20 seconds after it, as `websockets` does. A
+  server that stops reading while a method runs cannot answer. Change the limits with
+  `ping_interval` and `ping_timeout`, or pass `ping_interval=None`. In 0.1.29 there were none.
+- Each `websocket-client` connection uses up to four threads of its own, not those that
   `asyncio.to_thread` shares.
 - `close()` in another task ends the attempts too. The task that connects gets
   `RpcChannelClosedException`.

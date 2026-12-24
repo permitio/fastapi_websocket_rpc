@@ -56,6 +56,8 @@ if TYPE_CHECKING:
 # As in websockets.
 OPEN_TIMEOUT = 10
 MAX_MESSAGE_BYTES = 2**20
+PING_INTERVAL = 20
+PING_TIMEOUT = 20
 CLOSE_TIMEOUT = 3
 SEND_CLOSE_TIMEOUT = 0.2
 NORMAL_CLOSE_CODES = {CloseCode.NORMAL_CLOSURE, CloseCode.GOING_AWAY, CloseCode.NO_STATUS_RCVD}
@@ -158,6 +160,10 @@ def _check_next_frame(connection: websocket.WebSocket, max_size: int) -> None:
         raise PayloadTooBig(size, max_size - received, received or None)
 
 
+class _ControlFrame:
+    """Stands for a ping or a pong, which only shows that the peer is there."""
+
+
 class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
     """Run the optional synchronous websocket-client transport off the event loop."""
 
@@ -178,6 +184,8 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self._idle.set()
         self._threads: ThreadPoolExecutor
         self._released = False
+        self._heard = asyncio.Event()
+        self._pinging: asyncio.Task[None] | None = None
 
     def _in_thread(
         self, function: Callable[P, T], *args: P.args, **kwargs: P.kwargs
@@ -188,6 +196,8 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
     def _release(self) -> None:
         """Let the threads end. Only the event loop starts calls, so none can come too late."""
         self._released = True
+        if self._pinging is not None:
+            self._pinging.cancel()
         self._threads.shutdown(wait=False)
 
     @property
@@ -216,6 +226,9 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
             uri: Address of the server.
             **connect_kwargs: Options of websocket.create_connection. ``timeout`` limits the
                 opening handshake, by default to 10 seconds, not the connection afterwards.
+                ``ping_interval`` and ``ping_timeout`` mean the same as for websockets: every
+                20 seconds the peer gets a WebSocket ping, and the connection ends when
+                nothing arrives for 20 seconds after it. None turns either off.
                 Redirects are followed only with ``redirect_limit``. Every target gets the
                 same headers and cookies.
                 ``max_size`` limits the bytes of a received message, by default to 1 MiB.
@@ -225,11 +238,13 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
             TimeoutError: The server did not complete the handshake in time.
         """
         _check_uri(uri)
-        # One thread reads, one sends and one closes. A read blocks its thread until a message
-        # arrives, so a few connections would use up the threads that the event loop shares.
-        self._threads = ThreadPoolExecutor(3, thread_name_prefix="rpc-websocket")
+        # One thread reads, one sends, one pings and one closes. A read blocks its thread until
+        # a message arrives, so a few connections would use up those the event loop shares.
+        self._threads = ThreadPoolExecutor(4, thread_name_prefix="rpc-websocket")
         self._released = False
         limit = connect_kwargs.pop("timeout", OPEN_TIMEOUT)
+        ping_interval = connect_kwargs.pop("ping_interval", PING_INTERVAL)
+        ping_timeout = connect_kwargs.pop("ping_timeout", PING_TIMEOUT)
         connect_kwargs.setdefault("redirect_limit", 0)
         try:
             # The timeout of websocket-client starts again with every read.
@@ -240,6 +255,35 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         finally:
             if self._websocket is None:
                 self._release()
+        if ping_interval is not None:
+            self._pinging = asyncio.create_task(
+                self._ping_peer(self._websocket, ping_interval, ping_timeout)
+            )
+
+    async def _ping_peer(
+        self, connection: websocket.WebSocket, interval: float, timeout: float | None
+    ) -> None:
+        """End the connection when the peer sends nothing after a ping."""
+        while True:
+            await asyncio.sleep(interval)
+            self._heard.clear()
+            await self._in_thread(self._send_ping, connection)
+            try:
+                async with asyncio.timeout(timeout):
+                    await self._heard.wait()
+            except TimeoutError:
+                # The answer stays in the socket while nobody calls recv.
+                if not self._idle.is_set():
+                    break
+        if self._close is None:
+            self._failed = True
+            self._close = Close(CloseCode.INTERNAL_ERROR, "keepalive ping timeout")
+            _wake_reader(connection)
+
+    def _send_ping(self, connection: websocket.WebSocket) -> None:
+        # The reader finds out when the connection is lost.
+        with suppress(self._client.WebSocketException, OSError):
+            connection.ping()
 
     async def _open(
         self, uri: str, limit: float | None, options: dict[str, Any]
@@ -304,13 +348,15 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
     async def recv(self) -> Frame | None:
         """Read one frame or return None once the connection is closed."""
         connection = self._connection
-        if self._released:
-            return None
-        frame = await self._in_thread(self._read, connection)
-        if frame is None:
-            self._release()
-            self._report_close()
-        return frame
+        while not self._released:
+            frame = await self._in_thread(self._read, connection)
+            self._heard.set()
+            if frame is None:
+                self._release()
+                self._report_close()
+            if not isinstance(frame, _ControlFrame):
+                return frame
+        return None
 
     def _report_close(self) -> None:
         if self._close is not None and not self._close_known:
@@ -320,12 +366,14 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
                 close = _refused_message(close)
             _warn_connection_closed(close)
 
-    def _read(self, connection: websocket.WebSocket) -> Frame | None:
+    def _read(self, connection: websocket.WebSocket) -> Frame | _ControlFrame | None:
         """Block until the next frame. Release the socket when there is none."""
         self._idle.clear()
         try:
             with connection.readlock:
-                opcode, received = connection.recv_data()
+                opcode, received = connection.recv_data(control_frame=True)
+            if opcode in {self._client.ABNF.OPCODE_PING, self._client.ABNF.OPCODE_PONG}:
+                return _ControlFrame()
             data = bytes(received)
             if opcode == self._client.ABNF.OPCODE_TEXT:
                 return data.decode()
