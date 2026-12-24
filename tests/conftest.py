@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Literal
 
 import pytest
 import uvicorn
+from typing_extensions import override
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
@@ -15,6 +16,30 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
 
     Server = Callable[..., AbstractAsyncContextManager[str]]
+
+
+class PromptServer(uvicorn.Server):
+    """Stop as soon as every connection ended. Uvicorn looks only ten times a second."""
+
+    def __init__(self, config: uvicorn.Config) -> None:
+        super().__init__(config)
+        self.stop = asyncio.Event()
+
+    @override
+    async def main_loop(self) -> None:
+        await self.on_tick(0)
+        await self.stop.wait()
+
+    @override
+    async def shutdown(self, sockets: list[socket] | None = None) -> None:
+        for server in self.servers:
+            server.close()
+        for connection in list(self.server_state.connections):
+            connection.shutdown()
+        while self.server_state.connections or self.server_state.tasks:  # noqa: ASYNC110 - no event.
+            await asyncio.sleep(0.001)
+        for server in self.servers:
+            await server.wait_closed()
 
 
 @asynccontextmanager
@@ -33,7 +58,7 @@ async def serve(
         log_config=None,
         lifespan="off",
     )
-    server = uvicorn.Server(config)
+    server = PromptServer(config)
     with socket() as listener:
         listener.bind(("127.0.0.1", 0))
         task = asyncio.create_task(server.serve(sockets=[listener]))
@@ -43,10 +68,10 @@ async def serve(
                     if task.done():
                         await task
                         pytest.fail("Test server stopped before accepting connections.")
-                    await asyncio.sleep(0.01)
+                    await asyncio.sleep(0.001)
             yield f"ws://127.0.0.1:{listener.getsockname()[1]}/ws"
         finally:
-            server.should_exit = True
+            server.stop.set()
             await task
 
 

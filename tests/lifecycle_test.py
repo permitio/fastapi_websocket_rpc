@@ -189,17 +189,23 @@ async def test_close_does_not_wait_for_a_peer_that_never_reads(
 ) -> None:
     monkeypatch.setattr(rpc_channel, "CLOSE_TIMEOUT_SECONDS", 0.1, raising=False)
     channels: asyncio.Queue[RpcChannel] = asyncio.Queue()
+    paused = asyncio.Event()
 
     async def flood(channel: RpcChannel) -> None:
         channels.put_nowait(channel)
+        await paused.wait()
         while True:
-            await channel.async_call("notify", {"data": "x" * 1_000_000})
+            await channel.async_call("notify", {"data": "x" * 10_000})
 
     life = Life(WebsocketRPCEndpoint(on_connect=[flood]))
     async with run_server(life.app) as uri, connect(uri, max_size=None) as peer:
-        peer.transport.pause_reading()
         channel = await asyncio.wait_for(channels.get(), 3)
-        await asyncio.sleep(0.3)
+        peer.transport.pause_reading()
+        paused.set()
+        sent = -1
+        while sent != len(channel.requests):
+            sent = len(channel.requests)
+            await asyncio.sleep(0.05)
         await asyncio.wait_for(channel.close(1013, "too slow"), 3)
         await life.wait()
         assert (channel.close_code, channel.close_reason) == (1013, "too slow")

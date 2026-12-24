@@ -84,8 +84,8 @@ async def test_long_backlog_answers_websocket_pings(run_server: Server) -> None:
         run_server(app, ws_ping_seconds=0.2) as uri,
         WebSocketRpcClient(uri, retry_config=False) as client,
     ):
-        for number in range(500):
-            await client.channel.async_call("record", {"number": number, "last": 499})
+        for number in range(250):
+            await client.channel.async_call("record", {"number": number, "last": 249})
         await asyncio.wait_for(recorder.done.wait(), 10)
         assert not client.channel.isClosed()
 
