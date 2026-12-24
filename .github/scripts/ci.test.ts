@@ -75,16 +75,23 @@ test('CI runs on all PRs and checks every job that can run on them', () => {
   assert.deepEqual(gate.needs.toSorted(), Object.keys(jobs).toSorted());
 });
 
-test('CI tests each supported Python, and the released package on the newest one', () => {
+test('CI tests each supported Python, and develops and releases on the newest one', () => {
   const classifiers = readFileSync('pyproject.toml', 'utf8').matchAll(/Python :: (3\.\d+)"/gu);
   const supported = Array.from(classifiers, ([, version]) => version);
   assert.deepEqual(supported, ['3.11', '3.12', '3.13', '3.14']);
   const matrix = validation.jobs['test']?.strategy?.matrix;
   assert.ok(matrix);
   for (const version of supported) assert.ok(matrix.python.includes(version ?? ''), version);
-  // The locked jobs run the tests against the released package.
-  const locked = matrix.include.filter(({ resolution }) => resolution === 'locked');
-  assert.ok(locked.some(({ python }) => python === supported.at(-1)));
+  const newest = supported.at(-1);
+  assert.equal(readFileSync('.python-version', 'utf8').trim(), newest);
+  const locked = matrix.include.map(({ python }) => python);
+  const pinned = [validation, workflow('security')]
+    .flatMap(({ jobs }) => Object.values(jobs).flatMap(({ steps }) => steps))
+    .map((step) => String(step?.with?.['python-version'] ?? '${{'))
+    .filter((version) => !version.startsWith('${{'));
+  assert.ok(pinned.length > 0 && locked.length > 0);
+  const others = [...locked, ...pinned].filter((version) => !version.startsWith(`${newest}.`));
+  assert.deepEqual(others, []);
 });
 
 test('CI rejects failures, cancellations and unexpected skips', () => {
