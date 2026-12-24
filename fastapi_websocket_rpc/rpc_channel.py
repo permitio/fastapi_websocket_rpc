@@ -395,10 +395,15 @@ class RpcChannel:
         self.close_reason = reason
         self._closed.set()
         self._backlog.notify()
-        for promise in self.requests.values():
-            promise.set()
+        self._end_calls()
         for deadline in self._waiting_sends:
             deadline.reschedule(asyncio.get_running_loop().time())
+
+    def _end_calls(self) -> None:
+        """Wake the calls that wait and refuse new ones: no reply can arrive any more."""
+        self._stopped_reading = True
+        for promise in self.requests.values():
+            promise.set()
 
     def isClosed(self) -> bool:
         """Return whether this channel has disconnected."""
@@ -441,17 +446,24 @@ class RpcChannel:
         raise error
 
     async def _read(self) -> None:
-        while (message := await self._receive_message()) is not None:
-            if message.response is not None:
-                await self.on_response(message.response)
-            if message.request is not None:
-                try:
-                    self._backlog.put(message.request, self.socket.received_size)
-                except RpcRefusedError as refusal:
-                    await self._stop_reading(refusal)
-                    raise
-            while self._backlog.is_full() and not self._expects_reply() and not self._is_over():
-                await self._backlog.wait_for_change()
+        try:
+            while (message := await self._receive_message()) is not None:
+                if message.response is not None:
+                    await self.on_response(message.response)
+                if message.request is not None:
+                    await self._enqueue(message.request)
+                while self._backlog.is_full() and not self._expects_reply() and not self._is_over():
+                    await self._backlog.wait_for_change()
+        finally:
+            # A cancelled method may wait for a call of its own before it ends.
+            self._end_calls()
+
+    async def _enqueue(self, request: RpcRequest) -> None:
+        try:
+            self._backlog.put(request, self.socket.received_size)
+        except RpcRefusedError as refusal:
+            await self._stop_reading(refusal)
+            raise
 
     def _expects_reply(self) -> bool:
         # A reply that nobody collected yet stays saved, together with its request.
@@ -468,11 +480,14 @@ class RpcChannel:
                 await asyncio.sleep(0)
         except RpcChannelClosedException:
             # A peer that left is no error. The reader learns how the connection ended.
-            if not self._is_over():
+            if not self._is_ending():
                 raise
 
     def _is_over(self) -> bool:
         return self.isClosed() or self._send_failed or self.socket.close_code is not None
+
+    def _is_ending(self) -> bool:
+        return self._stopped_reading or self._is_over()
 
     async def close_after(self, error: Exception) -> None:
         """Close the channel because of an error, unless the connection is over already.
@@ -525,8 +540,8 @@ class RpcChannel:
         raise RpcRefusedError("a message is not an RPC message") from error
 
     async def _stop_reading(self, error: Exception) -> None:
-        # No reply can arrive any more, so a callback must not wait for one.
-        self._stopped_reading = True
+        # A callback must not wait for a reply either.
+        self._end_calls()
         await self._notify_error(error)
 
     async def _dispatch(self, message: RpcRequest) -> None:
@@ -543,7 +558,7 @@ class RpcChannel:
                     )
                 await self._notify_error(error)
             except Exception as error:
-                if not (isinstance(error, RpcChannelClosedException) and self._is_over()):
+                if not (isinstance(error, RpcChannelClosedException) and self._is_ending()):
                     await self._notify_error(error)
                 raise
         except Exception:
