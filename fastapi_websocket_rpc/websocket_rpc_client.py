@@ -80,7 +80,9 @@ def _warn_connection_closed(close: Close) -> None:
     else:
         # The peer chooses the reason: keep it on one short line.
         reason = "".join(char for char in close.reason if char.isprintable())
-        summary = f"RPC connection closed ({int(close.code)}): {reason[:MAX_CLOSE_REASON_BYTES]}"
+        summary = f"RPC connection closed ({int(close.code)})"
+        if reason:
+            summary += f": {reason[:MAX_CLOSE_REASON_BYTES]}"
     get_logger("RPC_CLIENT").warning(summary)
 
 
@@ -523,7 +525,9 @@ class WebSocketRpcClient:
         try:
             await asyncio.wait({ready, closed}, return_when=asyncio.FIRST_COMPLETED)
             if closed.done():
-                raise RpcChannelClosedException("The connection closed before it was ready.")
+                raise RpcChannelClosedException(
+                    f"The connection closed before it was ready (code {channel.close_code})."
+                )
             ready.result()
         finally:
             ready.cancel()

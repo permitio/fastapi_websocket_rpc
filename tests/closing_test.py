@@ -13,6 +13,7 @@ from websockets.asyncio.client import connect
 
 from fastapi_websocket_rpc import (
     RpcChannel,
+    RpcChannelClosedException,
     RpcException,
     RpcMethodsBase,
     RpcRefusedError,
@@ -393,3 +394,22 @@ async def test_warnings_tell_which_callback_failed(
         f"RPC connection failed (RuntimeError) at {_line(fail)}",
         f"An RPC disconnect callback failed (RuntimeError) at {_line(fail)}",
     ]
+
+
+async def test_error_of_a_call_has_the_close_code(run_server: Server) -> None:
+    app = FastAPI()
+    WebsocketRPCEndpoint(Methods()).register_route(app)
+    async with run_server(app) as uri, WebSocketRpcClient(uri, retry_config=False) as client:
+        with pytest.raises(RpcChannelClosedException, match=r"\(code 1013\)"):
+            await client.call("refuse", {"reason": "later", "code": 1013}, timeout=3)
+
+
+async def test_error_of_a_connection_attempt_has_the_close_code(run_server: Server) -> None:
+    async def refuse(_channel: RpcChannel) -> None:
+        raise RpcRefusedError("later", 1013)
+
+    app = FastAPI()
+    WebsocketRPCEndpoint(on_connect=[refuse]).register_route(app)
+    async with run_server(app) as uri:
+        with pytest.raises(RpcChannelClosedException, match=r"\(code 1013\)"):
+            await WebSocketRpcClient(uri, retry_config=False).__aenter__()

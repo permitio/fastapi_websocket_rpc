@@ -704,7 +704,9 @@ class RpcChannel:
             async with asyncio.timeout(limit):
                 await promise.wait()
             if promise.call_id not in self.responses:
-                raise RpcChannelClosedException("The channel closed before the RPC response.")
+                raise RpcChannelClosedException(
+                    f"The channel closed before the RPC response (code {self.close_code})."
+                )
             return self.responses[promise.call_id]
         finally:
             self.clear_saved_call(promise.call_id)

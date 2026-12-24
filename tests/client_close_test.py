@@ -186,3 +186,17 @@ async def test_invalid_frame_closes_with_its_code(
         assert transport.close_code == code
         assert await seen == code
     assert len(rpc_messages(caplog)) == 1
+
+
+@both_handlers
+async def test_warning_for_a_close_without_a_reason(
+    caplog: pytest.LogCaptureFixture, handler: Handler
+) -> None:
+    async def restart(ws: ServerConnection) -> None:
+        await ws.close(1012)
+
+    transport = handler()
+    async with peer(restart) as uri:
+        await transport.connect(uri)
+        assert await transport.recv() is None
+    assert rpc_messages(caplog) == ["RPC connection closed (1012)"]
