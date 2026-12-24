@@ -370,7 +370,7 @@ class RpcChannel:
             error = _first_error(group)
         else:
             return
-        await self._close_after(error)
+        await self.close_after(error)
         raise error
 
     async def _read(self) -> None:
@@ -398,8 +398,15 @@ class RpcChannel:
     def _is_over(self) -> bool:
         return self.isClosed() or self._send_failed or self.socket.close_code is not None
 
-    async def _close_after(self, error: Exception) -> None:
-        """Tell the peer why ``error`` ends the connection, without the text of the error."""
+    async def close_after(self, error: Exception) -> None:
+        """Close the channel because of an error, unless the connection is over already.
+
+        Logs one warning. serve() and on_message() do this themselves.
+
+        Args:
+            error: The peer gets the code and reason of an RpcRefusedError. For any other
+                error it gets 1011 and a generic reason, never the text of the error.
+        """
         if self._is_over():
             return
         if isinstance(error, RpcRefusedError):
@@ -426,7 +433,7 @@ class RpcChannel:
             if message.request is not None:
                 await self._dispatch(message.request)
         except Exception as error:
-            await self._close_after(error)
+            await self.close_after(error)
             raise
 
     async def _receive_message(self) -> RpcMessage | None:

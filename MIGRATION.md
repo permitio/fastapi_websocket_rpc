@@ -39,6 +39,8 @@ connection logs one warning.
 
 - `RpcChannel.close(code, reason)` accepts a status code and a reason. `close_code` and
   `close_reason` tell why a connection ended, also in the `on_disconnect` callbacks.
+- `RpcChannel.close_after(error)` closes a channel in the same way for an error of your own
+  code.
 - `isClosed()` is true as soon as closing starts.
 - A custom `SimpleWebSocket` must accept `close(code, reason)`. Override its `close_code` and
   `close_reason` properties to report them.

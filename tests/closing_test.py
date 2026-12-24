@@ -211,3 +211,21 @@ async def test_transport_properties_default_to_none_and_are_forwarded() -> None:
     assert (channel.close_code, channel.close_reason) == (None, None)
     await channel.on_disconnect()
     assert (channel.close_code, channel.close_reason) == (1001, "restart")
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RpcRefusedError("no access", 1013), (1013, "no access")),
+        (RuntimeError(PRIVATE), (1011, "internal error")),
+    ],
+)
+async def test_close_after_an_error_of_the_application(
+    caplog: pytest.LogCaptureFixture, error: Exception, expected: tuple[int, str]
+) -> None:
+    channel = RpcChannel(RpcMethodsBase(), Socket())
+    await channel.close_after(error)
+    await channel.close_after(RuntimeError(PRIVATE))
+    assert (channel.close_code, channel.close_reason) == expected
+    assert len(_warnings(caplog)) == 1
+    assert PRIVATE not in caplog.text
