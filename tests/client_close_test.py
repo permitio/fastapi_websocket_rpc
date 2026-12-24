@@ -227,6 +227,29 @@ async def test_sync_transport_refuses_a_message_before_it_arrives() -> None:
         assert transport.close_code == 1009
 
 
+@both_handlers
+async def test_peer_that_is_still_sending_learns_why_its_message_was_refused(
+    handler: Handler,
+) -> None:
+    seen = asyncio.get_running_loop().create_future()
+
+    async def send(ws: ServerConnection) -> None:
+        ws.transport.pause_reading()
+        with suppress(ConnectionClosed):
+            for _ in range(10):
+                await ws.send("x" * 101)
+                await asyncio.sleep(0.01)
+        ws.transport.resume_reading()
+        await ws.wait_closed()
+        seen.set_result(ws.close_code)
+
+    transport = handler()
+    async with peer(send) as uri, asyncio.timeout(5):
+        await transport.connect(uri, max_size=100)
+        assert await transport.recv() is None
+        assert await seen == 1009
+
+
 async def flood(ws: ServerConnection) -> None:
     ws.transport.pause_reading()
     ws.transport.write(b"\x82\x7f" + (2**40).to_bytes(8))
