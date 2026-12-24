@@ -134,7 +134,8 @@ The [bidirectional examples][examples] show how to use
   and closes the connection with 1008 past 128 MiB. Each request counts as the length of its
   message plus 1 KiB.
 - **Logs** — Set `WS_RPC_LOGGING` before starting the process. Choose `SIMPLE`,
-  `UVICORN`, or `NO_LOGS`. The optional `loguru` extra enables `LOGURU`.
+  `UVICORN`, or `NO_LOGS`. The optional `loguru` extra enables `LOGURU`. To log the same
+  way, call `get_logger(name)` of `fastapi_websocket_rpc.logger`.
 
 ## Before exposing an endpoint
 

@@ -9,8 +9,10 @@ from fastapi_websocket_rpc import (
     OnDisconnectCallback,
     OnErrorCallback,
     RpcChannel,
+    RpcMessage,
     RpcMethodsBase,
     RpcRefusedError,
+    RpcRequest,
     RpcResponse,
     WebSocketFrameType,
     WebSocketRpcClient,
@@ -127,3 +129,7 @@ def add_callbacks(endpoint: WebsocketRPCEndpoint, channel: RpcChannel) -> None:
         target.register_connect_handler(callbacks=connect_callbacks)
         target.register_disconnect_handler(callbacks=disconnect_callbacks)
         target.register_error_handler(callbacks=error_callbacks)
+
+
+async def send_without_a_channel(socket: JsonSerializingWebSocket) -> None:
+    await socket.send(RpcMessage(request=RpcRequest(method="add", arguments={"a": 1, "b": 2})))

@@ -9,7 +9,7 @@ from fastapi_websocket_rpc.rpc_channel import (
     RpcRefusedError,
 )
 from fastapi_websocket_rpc.rpc_methods import NoResponse, RpcMethodsBase, RpcUtilityMethods
-from fastapi_websocket_rpc.schemas import RpcResponse, WebSocketFrameType
+from fastapi_websocket_rpc.schemas import RpcMessage, RpcRequest, RpcResponse, WebSocketFrameType
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket, SimpleWebSocket
 from fastapi_websocket_rpc.websocket_rpc_client import (
     ProxyEnabledWebSocketClientHandler,
@@ -29,8 +29,10 @@ __all__ = [
     "RpcChannel",
     "RpcChannelClosedException",
     "RpcException",
+    "RpcMessage",
     "RpcMethodsBase",
     "RpcRefusedError",
+    "RpcRequest",
     "RpcResponse",
     "RpcUtilityMethods",
     "SimpleWebSocket",
