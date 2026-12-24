@@ -90,8 +90,9 @@ Annotate every method if callers may run a version before 1.0. Without an annota
 get text, so `return a + b` sends `"3"` and `return None` sends `"None"`. The method's side
 then logs a warning, once per method in each process. A 1.0 caller gets such text from a
 method on 0.1.x. It also gets text, with the `result_type` `"str"`, for a value that JSON
-cannot carry, such as `nan`, a list with `nan`, or an object that is no model or dataclass. A
-client in another language gets values if its requests contain `"typed_results": true`.
+cannot carry, such as `nan`, a list with `nan`, or an object that is no model or dataclass.
+An iterator, such as an open file, is also sent as text. A client in another language gets
+values if its requests contain `"typed_results": true`.
 
 The value of a model or dataclass contains every field, also one with `repr=False` that
 `str()` leaves out. Return only what the caller may see, or exclude a field of a Pydantic

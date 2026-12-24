@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Mapping
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from functools import cached_property, partial
@@ -19,8 +27,7 @@ from sys import getsizeof
 from typing import TYPE_CHECKING, Any, NoReturn, get_type_hints
 from weakref import WeakKeyDictionary
 
-from pydantic import TypeAdapter, ValidationError
-from pydantic_core import to_json
+from pydantic import ConfigDict, TypeAdapter, ValidationError
 
 from fastapi_websocket_rpc.logger import describe_error, get_logger
 from fastapi_websocket_rpc.rpc_methods import (
@@ -231,14 +238,23 @@ class _ReturnType:
         return TypeAdapter(self.hint)
 
 
+# As for "-> Any", but NaN and the infinities outside a model do not silently become null.
+_any_value = TypeAdapter[Any](Any, config=ConfigDict(ser_json_inf_nan="constants"))
+
+
 def _to_json_value(value: object) -> object:
-    """Return the value as a peer decodes it, or raise ValueError if JSON cannot carry it."""
+    """Return the value as a peer decodes it, or raise ValueError if JSON cannot carry it.
+
+    An iterator, such as an open file, is refused and not consumed. One inside another value
+    is consumed.
+    """
+    if isinstance(value, Iterator):
+        raise ValueError("Encoding an iterator would consume it.")  # noqa: TRY004
 
     def refuse(constant: str) -> NoReturn:
         raise ValueError(f"JSON has no {constant}.")
 
-    # Otherwise NaN and the infinities would silently become null.
-    return json.loads(to_json(value, inf_nan_mode="constants"), parse_constant=refuse)
+    return json.loads(_any_value.dump_json(value), parse_constant=refuse)
 
 
 # Reading an annotation takes longer than the rest of a quick request, so do it once.
@@ -271,8 +287,8 @@ def _unannotated_result(
         declared.warned_about_text = True
         get_logger("RPC_CHANNEL").warning(
             f"RPC method {request.method!r} has no return annotation, and its result was sent as "
-            "text because the peer does not accept values. No version before 1.0 does. Annotate "
-            "the method or upgrade the peer."
+            "text because the peer did not ask for typed results. Versions before 1.0 and clients "
+            "of your own may not do so. Annotate the method, or send typed_results in the requests."
         )
     return text, str.__name__
 

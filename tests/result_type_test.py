@@ -2,6 +2,7 @@ import asyncio
 import gc
 import sys
 from inspect import getmembers, iscoroutinefunction
+from itertools import count
 from math import inf, nan
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -185,7 +186,7 @@ async def test_warns_once_for_each_method_that_sends_text_to_an_old_peer(
         await sent_frames(Methods(), "nothing")
     warnings = [record.getMessage() for record in caplog.records]
     assert [warning.split("'")[1] for warning in warnings] == ["model", "nothing"]
-    assert "before 1.0" in warnings[0]
+    assert "typed_results" in warnings[0]
     assert "secret" not in warnings[0]
 
 
@@ -204,6 +205,33 @@ async def test_hidden_fields_stay_hidden_in_a_value() -> None:
         f'"result":{{"account":{account},"more":[{account}],"alone":"**********"}},'
         '"result_type":"Any"'
     )
+
+
+class ByName(BaseModel):
+    user_name: str = Field("a", alias="userName")
+
+
+class ByAlias(ByName, serialize_by_alias=True):
+    pass
+
+
+@pytest.mark.parametrize("value", [ByName(), ByAlias(), [ByName(), {"more": ByAlias()}]])
+async def test_missing_annotation_sends_the_same_as_any(value: object) -> None:
+    class Annotated(Unannotated):
+        @override
+        async def value(self) -> Any:
+            return self._value
+
+    expected = await sent_frames(Annotated(value), "value", typed_results=True)
+    assert await sent_frames(Unannotated(value), "value", typed_results=True) == expected
+
+
+async def test_iterator_is_sent_as_text_and_not_consumed() -> None:
+    numbers = count()
+    assert await sent_frames(Unannotated(numbers), "value", typed_results=True) == frames(
+        '"result":"count(0)","result_type":"str"'
+    )
+    assert next(numbers) == 0
 
 
 async def test_model_decides_how_its_fields_are_sent() -> None:
