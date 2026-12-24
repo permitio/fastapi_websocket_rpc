@@ -7,9 +7,12 @@ from typing import TYPE_CHECKING
 
 import pytest
 from fastapi import FastAPI, WebSocket
+from typing_extensions import override
 from websockets.asyncio.client import connect
+from websockets.exceptions import InvalidStatus
 
 from fastapi_websocket_rpc import (
+    ConnectionManager,
     RpcChannel,
     RpcChannelClosedException,
     RpcMethodsBase,
@@ -221,3 +224,20 @@ async def test_peer_that_leaves_during_the_handshake(
     assert endings.channels.empty()
     assert endpoint.manager.active_connections == []
     assert _logged(caplog) == []
+
+
+async def test_failing_connection_manager_is_not_taken_for_a_peer_that_left(
+    run_server: Server, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Manager(ConnectionManager):
+        @override
+        async def connect(self, websocket: WebSocket) -> None:
+            raise ConnectionRefusedError("the database is down")
+
+    app = FastAPI()
+    WebsocketRPCEndpoint(manager=Manager()).register_route(app)
+    async with run_server(app) as uri:
+        with pytest.raises(InvalidStatus, match="500"):
+            await connect(uri)
+    assert _logged(caplog) == ["Exception in ASGI application\n"]
+    assert "ConnectionRefusedError" in caplog.text

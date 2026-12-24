@@ -168,7 +168,7 @@ class WebsocketRPCEndpoint:
         """
         try:
             await self.manager.connect(websocket)
-        except (WebSocketDisconnect, OSError):
+        except WebSocketDisconnect:
             get_logger("RPC_ENDPOINT").debug("The peer left during the WebSocket handshake")
             return
         transport = WebSocketSimplifier(websocket, frame_type=self._frame_type)
