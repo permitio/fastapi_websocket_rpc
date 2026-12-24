@@ -14,9 +14,10 @@ In a Python project, install the package and an ASGI server for the example.
 uv add fastapi-websocket-rpc uvicorn
 ```
 
-Version 1.0.0 requires Python 3.11 or later and Pydantic 2. To update from 0.1.x, read
-the [upgrade notes][migration]. The public API is every name that `fastapi_websocket_rpc`
-itself exports, plus the names in this README and in the upgrade notes.
+Version 1.0.0 requires Python 3.11 or later and Pydantic 2. It is tested on Python 3.11
+to 3.15. To update from 0.1.x, read the [upgrade notes][migration]. The public API is every
+name that `fastapi_websocket_rpc` itself exports, plus the names in this README and in the
+upgrade notes.
 
 ## Make a call
 

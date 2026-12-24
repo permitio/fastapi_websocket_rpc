@@ -7,9 +7,9 @@ Please follow the [code of conduct](CODE_OF_CONDUCT.md).
 ## Set up a checkout
 
 Use Python 3.14 for local development and the uv version pinned in [pyproject.toml](pyproject.toml).
-The package supports Python 3.11 and later. Use the Node.js and pnpm versions in
-[the workflow manifest](package.json) to check the automation. The
-workflow tests also use Bash, Git, jq and OpenSSL.
+The package supports Python 3.11 and later, and CI tests 3.11 to 3.15. Use the Node.js and
+pnpm versions in [the workflow manifest](package.json) to check the automation. The workflow
+tests also use Bash, Git, jq and OpenSSL.
 
 Keep the private manifest and lockfile at the root so Dependabot can open npm updates.
 Upgrade the Node.js runtime and the major version of `@types/node` together.
