@@ -38,7 +38,7 @@ from fastapi_websocket_rpc.rpc_channel import (
     _disconnecting,
     _is_cancelled,
 )
-from fastapi_websocket_rpc.rpc_methods import PING_RESPONSE, RpcMethodsBase
+from fastapi_websocket_rpc.rpc_methods import RpcMethodsBase
 from fastapi_websocket_rpc.schemas import WebSocketFrameType
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket, SimpleWebSocket
 
@@ -125,12 +125,6 @@ def _check_uri(uri: str) -> None:
         raise InvalidURI(uri, "the host or the port is invalid") from error
     if not valid:
         raise InvalidURI(uri, "it needs the scheme ws or wss, and a host")
-
-
-def _check_pong(answer: RpcResponse[Any]) -> RpcResponse[Any]:
-    if answer.result != PING_RESPONSE:
-        raise ValueError("The peer returned an invalid RPC ping response.")
-    return answer
 
 
 def _mark_as_reported(task: asyncio.Task[Any]) -> None:
@@ -899,11 +893,11 @@ class WebSocketRpcClient:
             get_logger("RPC_CLIENT").warning("The server has not answered the first RPC ping yet")
 
     async def ping(self) -> RpcResponse[Any]:
-        """Send an RPC health check and verify the reply."""
+        """Send an RPC health check and wait for the reply."""
         return await self._ping(timeout=DEFAULT_TIMEOUT)
 
     async def _ping(self, timeout: Timeout) -> RpcResponse[Any]:
-        return _check_pong(await self.channel.call("_ping_", timeout=timeout))
+        return await self.channel.call("_ping_", timeout=timeout)
 
     def _cancel_keep_alive_task(self) -> None:
         if self._keep_alive_task is not None:

@@ -100,10 +100,10 @@ async def rpc_peer(handler: Callable[[ServerConnection], Awaitable[None]]) -> As
         yield f"ws://127.0.0.1:{next(iter(server.sockets)).getsockname()[1]}/ws"
 
 
-async def answer_ping(ws: ServerConnection, result: str = "pong") -> None:
+async def answer_ping(ws: ServerConnection) -> None:
     request = json.loads(await ws.recv())["request"]
     assert request["method"] == "_ping_"
-    response = {"result": result, "result_type": "str", "call_id": request["call_id"]}
+    response = {"result": "pong", "result_type": "str", "call_id": request["call_id"]}
     await ws.send(json.dumps({"request": None, "response": response}))
 
 
@@ -394,11 +394,8 @@ async def test_closing_the_client_from_on_connect_fails_the_attempt() -> None:
 
 
 @both_handlers
-@pytest.mark.parametrize(
-    ("answer", "error"), [(None, "TimeoutError"), ("not a pong", "ValueError")]
-)
 async def test_failed_keep_alive_closes_the_connection(
-    caplog: pytest.LogCaptureFixture, handler: Handler, answer: str | None, error: str
+    caplog: pytest.LogCaptureFixture, handler: Handler
 ) -> None:
     disconnected: list[RpcChannel] = []
 
@@ -408,8 +405,6 @@ async def test_failed_keep_alive_closes_the_connection(
 
     async def stop_answering(ws: ServerConnection) -> None:
         await answer_ping(ws)
-        if answer is not None:
-            await answer_ping(ws, answer)
         await ws.wait_closed()
 
     async with rpc_peer(stop_answering) as uri:
@@ -425,7 +420,7 @@ async def test_failed_keep_alive_closes_the_connection(
             await client.wait_on_reader()
             assert disconnected == [client.channel]
         assert disconnected == [client.channel]
-    assert rpc_messages(caplog) == [f"RPC keep-alive failed ({error})"]
+    assert rpc_messages(caplog) == ["RPC keep-alive failed (TimeoutError)"]
 
 
 @both_handlers
@@ -450,19 +445,14 @@ async def test_lost_server_leaves_no_traceback(
     assert len(rpc_messages(caplog)) == 1
 
 
-@pytest.mark.parametrize(
-    ("answer_to_ping", "error"), [("pong", LookupError), ("private", ValueError)]
-)
-async def test_each_failed_attempt_logs_one_line(
-    caplog: pytest.LogCaptureFixture, answer_to_ping: str, error: type[Exception]
-) -> None:
+async def test_each_failed_attempt_logs_one_line(caplog: pytest.LogCaptureFixture) -> None:
     attempts = 3
 
     async def on_connect(_channel: RpcChannel) -> None:
         raise LookupError("private")
 
     async def answer(ws: ServerConnection) -> None:
-        await answer_ping(ws, answer_to_ping)
+        await answer_ping(ws)
         await ws.wait_closed()
 
     async with rpc_peer(answer) as uri:
@@ -475,7 +465,7 @@ async def test_each_failed_attempt_logs_one_line(
                 "reraise": True,
             },
         )
-        with pytest.raises(error):
+        with pytest.raises(LookupError):
             await client.__aenter__()
     messages = rpc_messages(caplog)
     assert len(messages) == attempts
@@ -632,6 +622,19 @@ async def test_every_attempt_runs_the_callbacks_of_an_iterator() -> None:
         WebSocketRpcClient(uri, on_connect=iter([on_connect]), retry_config={"wait": wait_none()}),
     ):
         assert connected == 2
+
+
+async def test_server_may_answer_a_ping_with_any_value() -> None:
+    """Released clients accept that too, from a server that does not use this package."""
+
+    async def answer(ws: ServerConnection) -> None:
+        async for message in ws:
+            call_id = json.loads(message)["request"]["call_id"]
+            answered = {"call_id": call_id, "result": True, "result_type": "bool"}
+            await ws.send(json.dumps({"response": answered}))
+
+    async with rpc_peer(answer) as uri, WebSocketRpcClient(uri, retry_config=False) as client:
+        assert (await client.ping()).result is True
 
 
 async def test_ping_keeps_its_wire_format() -> None:
