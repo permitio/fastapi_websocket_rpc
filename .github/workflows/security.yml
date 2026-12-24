@@ -36,8 +36,8 @@ jobs:
         with:
           version-file: uv.lock
           require-checksums: true
-          # uv 0.13.17 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
-          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
+          # uv 0.14.0 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
+          checksum: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
           python-version: '3.14.10'
           enable-cache: false
       - name: Install the locked environment
@@ -72,8 +72,8 @@ jobs:
         with:
           version-file: uv.lock
           require-checksums: true
-          # uv 0.13.17 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
-          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
+          # uv 0.14.0 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
+          checksum: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
           python-version: '3.14.10'
           enable-cache: false
       - name: Set up Trivy
