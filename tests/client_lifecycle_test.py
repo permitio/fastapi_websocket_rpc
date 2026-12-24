@@ -226,6 +226,23 @@ async def test_cancelling_a_connected_client_ends_at_once(handler: Handler, wait
 
 
 @both_handlers
+async def test_waiting_on_the_reader_ends_when_another_task_closes(handler: Handler) -> None:
+    async def answer(ws: ServerConnection) -> None:
+        await answer_ping(ws)
+        await ws.wait_closed()
+
+    async with (
+        rpc_peer(answer) as uri,
+        WebSocketRpcClient(uri, retry_config=False, websocket_client_handler_cls=handler) as client,
+        asyncio.timeout(AT_ONCE),
+    ):
+        waiting = [asyncio.create_task(client.wait_on_reader()) for _ in range(2)]
+        await asyncio.sleep(0)
+        await client.close()
+        assert await asyncio.gather(*waiting, return_exceptions=True) == [None, None]
+
+
+@both_handlers
 async def test_connection_that_closes_during_on_connect_fails_at_once(
     caplog: pytest.LogCaptureFixture, handler: Handler
 ) -> None:

@@ -614,9 +614,15 @@ class WebSocketRpcClient:
             self._keep_alive_task = asyncio.create_task(self._keep_alive())
 
     async def wait_on_reader(self) -> None:
-        """Join the internal reader and propagate its errors."""
-        if self._read_task is not None:
+        """Wait until the connection ends and propagate the errors of the reader."""
+        if self._read_task is None:
+            return
+        try:
             await self._read_task
+        except asyncio.CancelledError:
+            # close() in another task cancels the reader, not the task that waits here.
+            if _is_cancelled():
+                raise
 
     async def call(
         self, name: str, args: dict[str, object] | None = None, timeout: Timeout = DEFAULT_TIMEOUT
