@@ -79,6 +79,7 @@ def test_refusal_is_a_public_rpc_exception() -> None:
     [
         ('{"method":"refuse","arguments":{"reason":"no access"}}', (1008, "no access")),
         ('{"method":"refuse","arguments":{"reason":"later","code":1013}}', (1013, "later")),
+        ('{"method":"refuse","arguments":{"reason":"no","code":403}}', (1011, "internal error")),
         ('{"method":"fail"}', (1011, "internal error")),
         ('{"method":"fail","arguments":{"wrong":1}}', (1011, "internal error")),
         ('{"method":"unknown"}', (1008, "The requested RPC method is not available.")),
@@ -196,6 +197,16 @@ async def test_refusal_in_a_task_group_is_a_refusal() -> None:
         await channel.on_message({"request": {"method": "refuse_in_a_task_group"}})
     assert (channel.close_code, channel.close_reason) == (1008, "no access")
     assert [type(error) for error in errors] == [RpcRefusedError]
+
+
+async def test_code_that_no_close_frame_can_carry() -> None:
+    channel = RpcChannel(RpcMethodsBase(), Socket())
+    for code in (0, 403, 999, 1004, 1005, 1006, 1015, 2999, 5000):
+        with pytest.raises(ValueError, match=str(code)):
+            RpcRefusedError("no access", code)
+        with pytest.raises(ValueError, match=str(code)):
+            await channel.close(code)
+    assert not channel.isClosed()
 
 
 async def test_client_refuses_the_server_and_reports_the_error(run_server: Server) -> None:

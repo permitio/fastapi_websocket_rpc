@@ -76,6 +76,8 @@ reply, so set a timeout. Each method logs this once per connection.
 
 - `RpcChannel.close(code, reason)` accepts a status code and a reason. `close_code` and
   `close_reason` tell why a connection ended, also in the `on_disconnect` callbacks.
+- `close` and `RpcRefusedError` raise `ValueError` for a code that a close frame cannot carry,
+  such as an HTTP status.
 - `RpcChannel.close_after(error)` closes a channel in the same way for an error of your own
   code.
 - `isClosed()` is true as soon as closing starts.

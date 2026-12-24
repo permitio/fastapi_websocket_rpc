@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 
 POLICY_VIOLATION = 1008
 INTERNAL_ERROR = 1011
+# RFC 6455 reserves the other codes, among them 1005, 1006 and 1015, which are never sent.
+CLOSE_CODES = {*range(1000, 1004), *range(1007, 1015), *range(3000, 5000)}
 # A close frame has 125 bytes, two of them for the code.
 MAX_CLOSE_REASON_BYTES = 123
 # A peer that does not read its messages never gets the close frame.
@@ -55,6 +57,14 @@ class RpcChannelClosedException(RpcException):
     """The channel closed before a response arrived."""
 
 
+def _check_close_code(code: int) -> None:
+    if code not in CLOSE_CODES:
+        raise ValueError(
+            f"A close frame cannot carry the code {code}. Use 1000 to 1003, 1007 to 1014 "
+            "or 3000 to 4999."
+        )
+
+
 class RpcRefusedError(RpcException):
     """Refuse the peer: end the connection and tell the peer why.
 
@@ -64,9 +74,13 @@ class RpcRefusedError(RpcException):
         reason: Text for the peer. It is also logged. A close frame carries at most
             123 UTF-8 bytes of it.
         code: WebSocket status code of the close frame.
+
+    Raises:
+        ValueError: A close frame cannot carry the code.
     """
 
     def __init__(self, reason: str, code: int = POLICY_VIOLATION) -> None:
+        _check_close_code(code)
         super().__init__(reason)
         self.reason = reason
         self.code = code
@@ -330,7 +344,11 @@ class RpcChannel:
         Args:
             code: WebSocket status code for the peer.
             reason: Text for the peer, cut to 123 UTF-8 bytes.
+
+        Raises:
+            ValueError: A close frame cannot carry the code. The channel stays open.
         """
+        _check_close_code(code)
         try:
             if not self.isClosed():
                 reason = _cut_reason(reason)
