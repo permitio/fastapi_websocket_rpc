@@ -252,7 +252,8 @@ async def test_on_disconnect_runs_once_for_concurrent_closes(
     await channel.close()
     assert closes[0].cancelled()
     assert events == ["start", "end"]
-    assert _warnings(caplog) == ["An RPC disconnect callback failed (RuntimeError)"]
+    [warning] = _warnings(caplog)
+    assert warning.startswith("An RPC disconnect callback failed (RuntimeError) at ")
 
 
 @pytest.mark.parametrize("together", [True, False])
@@ -314,7 +315,8 @@ async def test_serializer_that_fails_to_start_closes_the_socket(
         await asyncio.wait_for(peer.wait_closed(), 3)
         assert (peer.close_code, peer.close_reason) == (1011, "internal error")
     assert endpoint.manager.active_connections == []
-    assert _warnings(caplog) == ["RPC connection failed (RuntimeError)"]
+    [warning] = _warnings(caplog)
+    assert warning.startswith("RPC connection failed (RuntimeError) at ")
 
 
 async def test_serializer_that_fails_after_the_peer_left_is_logged_once(
@@ -344,4 +346,5 @@ async def test_serializer_that_fails_after_the_peer_left_is_logged_once(
         left.set()
         assert await asyncio.wait_for(outcome, 3) is None
     assert endpoint.manager.active_connections == []
-    assert _warnings(caplog) == ["RPC connection failed (RuntimeError)"]
+    [warning] = _warnings(caplog)
+    assert warning.startswith("RPC connection failed (RuntimeError) at ")

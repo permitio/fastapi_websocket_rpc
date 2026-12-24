@@ -8,7 +8,7 @@ from starlette.websockets import WebSocketState
 from typing_extensions import override
 
 from fastapi_websocket_rpc.connection_manager import ConnectionManager
-from fastapi_websocket_rpc.logger import get_logger
+from fastapi_websocket_rpc.logger import describe_error, get_logger
 from fastapi_websocket_rpc.rpc_channel import (
     INTERNAL_ERROR,
     OnConnectCallback,
@@ -204,9 +204,7 @@ class WebsocketRPCEndpoint:
         except Exception as error:  # noqa: BLE001 - isolate failures to this connection.
             # The channel logs its own failures and closes the connection.
             if channel is None:
-                get_logger("RPC_ENDPOINT").warning(
-                    f"RPC connection failed ({type(error).__name__})"
-                )
+                get_logger("RPC_ENDPOINT").warning(f"RPC connection failed {describe_error(error)}")
                 await transport.close(INTERNAL_ERROR, "internal error")
         finally:
             if channel is None:

@@ -101,7 +101,8 @@ An error of an exposed method or of an `on_connect` callback closes the connecti
 gets a close frame. Raise `RpcRefusedError(reason, code=1008)` to choose what it says. An
 unknown method is a refusal too. Any other error closes with 1011 and the reason
 `internal error`. The peer never sees the text of the exception. Each closed connection logs
-one warning.
+one warning. It has the type of the error, the method and the line of your code, not the text
+or a traceback. Use an `on_error` callback to get the exception of a method.
 
 As in 0.1.29, a pydantic `ValidationError` of a method leaves the connection open. This is
 also what a result that does not match its return annotation raises. The caller gets no

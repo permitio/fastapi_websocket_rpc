@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 import os
 from enum import Enum
+from pathlib import Path
+from traceback import walk_tb
 from typing import TYPE_CHECKING
 
 from typing_extensions import override
@@ -99,3 +101,20 @@ def get_logger(name: str) -> logging.Logger | Logger:
     if logging_config.get_mode() == LoggingModes.LOGURU:
         return _loguru_logger()
     return logging.getLogger(f"fastapi_ws_rpc.{name}")
+
+
+def describe_error(error: Exception, method: str | None = None) -> str:
+    """Tell what failed and where, without the text of the error, which may hold peer input.
+
+    Args:
+        error: Its place is the first line outside this package that it passed.
+        method: Name of the RPC method that failed, if one did.
+    """
+    description = f"({type(error).__name__})"
+    if method is not None:
+        description += f" in method {method!r}"
+    for frame, line in walk_tb(error.__traceback__):
+        path = Path(frame.f_code.co_filename)
+        if path.parent != Path(__file__).parent:
+            return f"{description} at {'/'.join(path.parts[-2:])}:{line}"
+    return description

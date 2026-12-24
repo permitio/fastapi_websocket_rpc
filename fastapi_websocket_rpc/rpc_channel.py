@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, get_type_hints
 
 from pydantic import TypeAdapter, ValidationError
 
-from fastapi_websocket_rpc.logger import get_logger
+from fastapi_websocket_rpc.logger import describe_error, get_logger
 from fastapi_websocket_rpc.rpc_methods import EXPOSED_BUILT_IN_METHODS, NoResponse
 from fastapi_websocket_rpc.schemas import RpcMessage, RpcRequest, RpcResponse
 from fastapi_websocket_rpc.utils import gen_uid
@@ -39,6 +39,9 @@ MAX_BACKLOG_BYTES = 128 * 1024 * 1024
 
 # Released peers receive this name for every string annotation and for types without a name.
 UNKNOWN_TYPE = "unknown-type"
+
+# The peer chooses the name of the method that it calls.
+MAX_LOGGED_METHOD_NAME = 64
 
 
 class DEFAULT_TIMEOUT:
@@ -264,6 +267,7 @@ class RpcChannel:
         self._socket_released = asyncio.Event()
         self._backlog = _Backlog()
         self._methods_without_reply: set[str] = set()
+        self._failed_method: str | None = None
         self._send_lock = asyncio.Lock()
         self._waiting_sends: set[asyncio.Timeout] = set()
         self._send_failed = False
@@ -465,10 +469,11 @@ class RpcChannel:
             return
         if isinstance(error, RpcRefusedError):
             code, reason = error.code, error.reason
-            summary = f"RPC connection refused ({code}): {_cut_reason(reason)!r}"
+            method = "" if self._failed_method is None else f" in method {self._failed_method!r}"
+            summary = f"RPC connection refused ({code}){method}: {_cut_reason(reason)!r}"
         else:
             code, reason = INTERNAL_ERROR, "internal error"
-            summary = f"RPC connection failed ({type(error).__name__})"
+            summary = f"RPC connection failed {describe_error(error, self._failed_method)}"
         get_logger("RPC_CHANNEL").warning(summary)
         await self.close(code, reason)
 
@@ -519,6 +524,7 @@ class RpcChannel:
                 )
             await self._notify_error(error)
         except Exception as error:
+            self._failed_method = message.method[:MAX_LOGGED_METHOD_NAME]
             if not (isinstance(error, RpcChannelClosedException) and self._is_over()):
                 await self._notify_error(error)
             raise
@@ -531,7 +537,7 @@ class RpcChannel:
             raise
         except Exception as failure:  # noqa: BLE001 - the first error ends the connection.
             get_logger("RPC_CHANNEL").error(
-                f"An RPC error callback failed ({type(failure).__name__})"
+                f"An RPC error callback failed {describe_error(failure)}"
             )
 
     def register_connect_handler(self, coros: Iterable[OnConnectCallback] | None = None) -> None:
@@ -602,7 +608,7 @@ class RpcChannel:
                 await _run_application_code(callback, self)
             except Exception as error:  # noqa: BLE001 - the other callbacks must still run.
                 get_logger("RPC_CHANNEL").error(
-                    f"An RPC disconnect callback failed ({type(error).__name__})"
+                    f"An RPC disconnect callback failed {describe_error(error)}"
                 )
 
         await asyncio.gather(*(run(callback) for callback in self._disconnect_handlers))

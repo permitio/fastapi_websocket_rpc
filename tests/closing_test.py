@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from inspect import getsourcelines
 from typing import TYPE_CHECKING, cast
 
 import pytest
@@ -300,3 +301,50 @@ async def test_close_after_an_error_of_the_application(
     assert (channel.close_code, channel.close_reason) == expected
     assert len(_warnings(caplog)) == 1
     assert PRIVATE not in caplog.text
+
+
+def _line(function: Callable[..., object]) -> str:
+    _, first = getsourcelines(function)
+    return f"tests/closing_test.py:{first + 1}"
+
+
+@pytest.mark.parametrize(
+    ("request_json", "expected"),
+    [
+        ('{"method":"fail"}', f"failed (RuntimeError) in method 'fail' at {_line(Methods.fail)}"),
+        ('{"method":"fail","arguments":{"wrong":1}}', "failed (TypeError) in method 'fail'"),
+        (
+            '{"method":"refuse","arguments":{"reason":"no access"}}',
+            "refused (1008) in method 'refuse': 'no access'",
+        ),
+        (
+            f'{{"method":"{"x" * 200}"}}',
+            f"refused (1008) in method '{'x' * 64}': 'The requested RPC method is not available.'",
+        ),
+    ],
+)
+async def test_warning_names_the_method_that_ended_the_connection(
+    run_server: Server, caplog: pytest.LogCaptureFixture, request_json: str, expected: str
+) -> None:
+    app = FastAPI()
+    WebsocketRPCEndpoint(Methods()).register_route(app)
+    async with run_server(app) as uri, connect(uri) as ws:
+        await ws.send(f'{{"request":{request_json}}}')
+        await _closed_with(ws)
+    assert _warnings(caplog) == [f"RPC connection {expected}"]
+
+
+async def test_warnings_tell_which_callback_failed(
+    run_server: Server, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def fail(_channel: RpcChannel) -> None:
+        raise RuntimeError(PRIVATE)
+
+    app = FastAPI()
+    WebsocketRPCEndpoint(on_connect=[fail], on_disconnect=[fail]).register_route(app)
+    async with run_server(app) as uri, connect(uri) as ws:
+        await _closed_with(ws)
+    assert _warnings(caplog) == [
+        f"RPC connection failed (RuntimeError) at {_line(fail)}",
+        f"An RPC disconnect callback failed (RuntimeError) at {_line(fail)}",
+    ]
