@@ -1,0 +1,57 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+from fastapi import FastAPI, Response, WebSocket
+from tenacity import stop_after_attempt, wait_none
+from websocket import WebSocketBadStatusException
+from websockets.exceptions import InvalidStatus
+
+from fastapi_websocket_rpc import (
+    ProxyEnabledWebSocketClientHandler,
+    WebSocketRpcClient,
+    WebSocketsClientHandler,
+)
+
+if TYPE_CHECKING:
+    from tests.conftest import Server
+
+ATTEMPTS = 3
+
+
+@pytest.mark.parametrize("handler", [WebSocketsClientHandler, ProxyEnabledWebSocketClientHandler])
+@pytest.mark.parametrize(("status", "attempts"), [(401, 1), (403, 1), (500, ATTEMPTS)])
+async def test_refused_handshake_is_retried_unless_unauthorized(
+    run_server: Server,
+    caplog: pytest.LogCaptureFixture,
+    handler: type[WebSocketsClientHandler | ProxyEnabledWebSocketClientHandler],
+    status: int,
+    attempts: int,
+) -> None:
+    refused = 0
+    app = FastAPI()
+
+    @app.websocket("/ws")
+    async def refuse(websocket: WebSocket) -> None:
+        nonlocal refused
+        refused += 1
+        await websocket.send_denial_response(Response(status_code=status))
+
+    retry_config = {
+        **WebSocketRpcClient.DEFAULT_RETRY_CONFIG,
+        "wait": wait_none(),
+        "stop": stop_after_attempt(ATTEMPTS),
+    }
+    async with run_server(app) as uri:
+        client = WebSocketRpcClient(
+            uri, retry_config=retry_config, websocket_client_handler_cls=handler
+        )
+        with pytest.raises((InvalidStatus, WebSocketBadStatusException)):
+            await client.__aenter__()
+    assert refused == attempts
+    messages = [
+        record.getMessage() for record in caplog.records if record.name.startswith("fastapi_ws_rpc")
+    ]
+    assert len(messages) == attempts
+    assert all(f"HTTP {status}" in message for message in messages)
