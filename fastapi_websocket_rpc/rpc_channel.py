@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from inspect import Signature, getmembers, ismethod, signature
 from typing import TYPE_CHECKING, Any, NoReturn, get_type_hints
@@ -222,6 +223,8 @@ class RpcChannel:
         self._closed = asyncio.Event()
         self._socket_released = asyncio.Event()
         self._backlog = _Backlog()
+        self._send_lock = asyncio.Lock()
+        self._waiting_sends: set[asyncio.Timeout] = set()
         self._send_failed = False
         self._stopped_reading = False
         self._disconnect_task: asyncio.Task[None] | None = None
@@ -261,13 +264,39 @@ class RpcChannel:
             return Any
 
     async def send(self, data: RpcMessage) -> None:
-        """Send an envelope to the peer."""
+        """Send an envelope to the peer, after those whose send started earlier.
+
+        Raises:
+            RpcChannelClosedException: The channel closed before the envelope was sent.
+        """
+        if self.isClosed():
+            raise RpcChannelClosedException("Cannot send on a closed channel.")
         try:
-            await self.socket.send(data)
+            # A congested transport can wake its senders in any order.
+            async with self._until_closed(), self._send_lock:
+                await self.socket.send(data)
         except RpcChannelClosedException:
             self._send_failed = True
             self._backlog.notify()
             raise
+
+    @asynccontextmanager
+    async def _until_closed(self) -> AsyncGenerator[None]:
+        """End the block with RpcChannelClosedException as soon as the channel closes."""
+        deadline = asyncio.timeout(None)
+        try:
+            async with deadline:
+                self._waiting_sends.add(deadline)
+                try:
+                    yield
+                finally:
+                    self._waiting_sends.discard(deadline)
+        except TimeoutError as error:
+            if not deadline.expired():
+                raise
+            raise RpcChannelClosedException(
+                "The channel closed before the message was sent."
+            ) from error
 
     async def receive(self) -> object | None:
         """Receive a decoded message from the transport."""
@@ -308,6 +337,8 @@ class RpcChannel:
         self._backlog.notify()
         for promise in self.requests.values():
             promise.set()
+        for deadline in self._waiting_sends:
+            deadline.reschedule(asyncio.get_running_loop().time())
 
     def isClosed(self) -> bool:
         """Return whether this channel has disconnected."""

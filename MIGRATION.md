@@ -55,6 +55,8 @@ connection logs one warning.
 - A message that is no RPC message closes the connection with 1008, on both sides. The
   `on_error` callbacks see the error once. They cannot call that peer any more. Earlier
   versions logged each such message and kept the connection. Unknown fields stay valid.
+- Messages leave in the order their sends started. A send that still waits when the channel
+  closes raises `RpcChannelClosedException`.
 - A server method that calls a peer that left gets `RpcChannelClosedException`. The endpoint
   logs no warning for a peer that left and does not call the `on_error` callbacks.
 - A custom `SimpleWebSocket` raises `RpcChannelClosedException` from `send` when it is closed.
