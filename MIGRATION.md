@@ -37,6 +37,9 @@ The client logs one warning when a connection is lost or closed with an error co
 the code and the reason. For a message over `max_size` the code is 1009 and the warning gives
 the limit. The `websocket-client` transport has no such limit.
 
+The `websocket-client` transport follows redirects only if you pass `redirect_limit`. It then
+sends the same headers and cookies to every target.
+
 - Cancelling `async with WebSocketRpcClient(...)` ends the connection attempts at once. In
   0.1.29 the client tried again. A `retry` predicate no longer sees a cancellation.
 - Cancelling a connected client, also in `wait_on_reader()`, sends a close frame and does

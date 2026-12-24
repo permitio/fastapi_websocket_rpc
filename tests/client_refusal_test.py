@@ -5,8 +5,11 @@ from typing import TYPE_CHECKING
 import pytest
 from fastapi import FastAPI, Response, WebSocket
 from tenacity import stop_after_attempt, wait_none
-from websocket import WebSocketBadStatusException
+from websocket import WebSocketBadStatusException, WebSocketException
+from websockets.asyncio.server import serve
+from websockets.datastructures import Headers
 from websockets.exceptions import InvalidStatus
+from websockets.http11 import Response as HandshakeResponse
 
 from fastapi_websocket_rpc import (
     ProxyEnabledWebSocketClientHandler,
@@ -15,6 +18,9 @@ from fastapi_websocket_rpc import (
 )
 
 if TYPE_CHECKING:
+    from websockets.asyncio.server import ServerConnection
+    from websockets.http11 import Request
+
     from tests.conftest import Server
 
 ATTEMPTS = 3
@@ -55,3 +61,28 @@ async def test_refused_handshake_is_retried_unless_unauthorized(
     ]
     assert len(messages) == attempts
     assert all(f"HTTP {status}" in message for message in messages)
+
+
+async def test_websocket_client_follows_a_redirect_only_on_request() -> None:
+    arrived = 0
+
+    async def handler(peer: ServerConnection) -> None:
+        nonlocal arrived
+        arrived += 1
+        await peer.wait_closed()
+
+    async with serve(handler, "127.0.0.1", 0) as target:
+        location = f"ws://127.0.0.1:{next(iter(target.sockets)).getsockname()[1]}/"
+
+        def redirect(_connection: ServerConnection, _request: Request) -> HandshakeResponse:
+            return HandshakeResponse(302, "Found", Headers(Location=location))
+
+        async with serve(handler, "127.0.0.1", 0, process_request=redirect) as origin:
+            uri = f"ws://127.0.0.1:{next(iter(origin.sockets)).getsockname()[1]}/"
+            with pytest.raises(WebSocketException):
+                await ProxyEnabledWebSocketClientHandler().connect(uri)
+            assert arrived == 0
+            transport = ProxyEnabledWebSocketClientHandler()
+            await transport.connect(uri, redirect_limit=1)
+            await transport.close()
+    assert arrived == 1

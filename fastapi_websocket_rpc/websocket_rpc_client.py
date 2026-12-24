@@ -172,6 +172,8 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
             uri: Address of the server.
             **connect_kwargs: Options of websocket.create_connection. ``timeout`` limits the
                 opening handshake, by default to 10 seconds, not the connection afterwards.
+                Redirects are followed only with ``redirect_limit``. Every target gets the
+                same headers and cookies.
 
         Raises:
             TimeoutError: The server did not complete the handshake in time.
@@ -182,6 +184,7 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self._threads = ThreadPoolExecutor(3, thread_name_prefix="rpc-websocket")
         self._released = False
         limit = connect_kwargs.pop("timeout", OPEN_TIMEOUT)
+        connect_kwargs.setdefault("redirect_limit", 0)
         try:
             # The timeout of websocket-client starts again with every read.
             async with asyncio.timeout(limit):
