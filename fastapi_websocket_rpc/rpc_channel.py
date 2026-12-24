@@ -11,7 +11,6 @@ from functools import cached_property, partial
 from inspect import (
     Signature,
     getattr_static,
-    getmembers,
     isfunction,
     ismethod,
     signature,
@@ -171,14 +170,12 @@ class RpcCaller:
 
     def __init__(self, channel: RpcChannel, methods: RpcMethodsBase | None = None) -> None:
         self._channel = channel
-        self._method_names = (
-            {name for name, _ in getmembers(methods, ismethod)} if methods is not None else None
-        )
+        self._methods = methods
 
     def __getattr__(self, name: str) -> RpcProxy:
         if name.startswith("_") and name not in EXPOSED_BUILT_IN_METHODS:
             raise AttributeError(name)
-        if self._method_names is not None and name not in self._method_names:
+        if self._methods is not None and _find_method(self._methods, name) is None:
             raise AttributeError(name)
         return RpcProxy(self._channel, name)
 
@@ -187,6 +184,16 @@ def _without_partial(method: object) -> object:
     while isinstance(method, partial):
         method = method.func
     return method
+
+
+def _find_method(methods: RpcMethodsBase, name: str) -> Callable[..., Any] | None:
+    """Return the function or method with this name, None for any other attribute."""
+    # Looking a property up would run it.
+    if isinstance(getattr_static(type(methods), name, None), property | cached_property):
+        return None
+    method = getattr(methods, name, None)
+    function = _without_partial(method)
+    return method if isfunction(function) or ismethod(function) else None
 
 
 def _return_annotation(method: Callable[..., object]) -> object:
@@ -792,12 +799,8 @@ class RpcChannel:
         name = message.method
         if name.startswith("_") and name not in EXPOSED_BUILT_IN_METHODS:
             return
-        # Looking a property up would run it.
-        defined = getattr_static(type(self.methods), name, None)
-        is_property = isinstance(defined, property | cached_property)
-        method = None if is_property else getattr(self.methods, name, None)
-        function = _without_partial(method)
-        if method is None or not (isfunction(function) or ismethod(function)):
+        method = _find_method(self.methods, name)
+        if method is None:
             raise UnknownMethodException("The requested RPC method is not available.")
         result = await method(**(message.arguments or {}))
         if result is NoResponse:

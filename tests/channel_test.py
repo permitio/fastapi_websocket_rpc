@@ -10,6 +10,7 @@ from typing_extensions import override
 
 from fastapi_websocket_rpc import RpcChannel, RpcMethodsBase
 from fastapi_websocket_rpc.rpc_channel import (
+    RpcCaller,
     RpcChannelClosedException,
     RpcPromise,
     RpcRefusedError,
@@ -246,6 +247,15 @@ async def test_methods_found_by_getattr_answer() -> None:
     assert [message.response.result for message in transport.sent if message.response] == [3]
     with pytest.raises(UnknownMethodException):
         await channel.on_message({"request": {"method": "missing"}})
+
+
+async def test_caller_offers_only_the_methods_of_a_given_object() -> None:
+    channel = RpcChannel(RpcMethodsBase(), Socket())
+    caller = RpcCaller(channel, _Calculator())
+    for name in ("method", "static", "assigned", "_ping_"):
+        assert getattr(caller, name).method_name == name
+    for name in ("missing", "channel", "adder", "_copy_"):
+        assert not hasattr(caller, name)
 
 
 async def test_malformed_message_closes_the_channel() -> None:
