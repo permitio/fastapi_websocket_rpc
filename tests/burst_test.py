@@ -267,16 +267,36 @@ async def test_error_callback_chooses_the_refusal_of_a_full_backlog(
     assert (channel.close_code, channel.close_reason) == (1013, "slow down")
 
 
-async def test_backlog_of_quick_requests_leaves_time_for_other_tasks() -> None:
-    methods = Worker()
+async def turns_of_other_tasks(monkeypatch: pytest.MonkeyPatch, seconds_per_request: float) -> int:
+    """Run 1,000 requests that never suspend. Count how often another task ran meanwhile."""
+    now = 0.0
+
+    class Quick(Worker):
+        @override
+        async def work(self) -> type[NoResponse]:
+            nonlocal now
+            now += seconds_per_request
+            return await super().work()
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: now)
+    methods = Quick(expected=1000)
     methods.resume.set()
     channel = RpcChannel(methods, ScriptedSocket(count=1000))
     serving = asyncio.create_task(channel.serve())
     seen = set()
-    async with asyncio.timeout(3):
-        while len(methods.finished) < 1000:
-            seen.add(len(methods.finished))
-            await asyncio.sleep(0)
-    assert len(seen) > 100
+    while not methods.done.is_set():
+        seen.add(len(methods.finished))
+        await asyncio.sleep(0)
     await channel.close()
     await serving
+    return len(seen)
+
+
+async def test_backlog_leaves_time_for_other_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert await turns_of_other_tasks(monkeypatch, seconds_per_request=0.001) >= 1000
+
+
+async def test_quick_requests_share_a_turn_of_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert 90 <= await turns_of_other_tasks(monkeypatch, seconds_per_request=0.0001) <= 110

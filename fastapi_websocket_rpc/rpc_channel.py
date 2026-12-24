@@ -37,6 +37,8 @@ REQUEST_OVERHEAD_BYTES = 1024
 PAUSE_READING_BYTES = 16 * 1024 * 1024
 # Past this size the channel refuses the peer.
 MAX_BACKLOG_BYTES = 128 * 1024 * 1024
+# A turn of the event loop costs as much as a quick request, so not every request gets one.
+TURN_SECONDS = 0.001
 
 
 # Released peers receive this name for every string annotation and for types without a name.
@@ -539,11 +541,15 @@ class RpcChannel:
         try:
             if connect:
                 await self.on_connect()
+            loop = asyncio.get_running_loop()
+            turn_ends = loop.time() + TURN_SECONDS
             # A method or callback may have ignored that the connection ended.
             while not _is_cancelled():
                 await self._dispatch(await self._backlog.get())
                 # Quick requests may never suspend. Let the reader and other tasks run.
-                await asyncio.sleep(0)
+                if loop.time() >= turn_ends or self._is_over():
+                    await asyncio.sleep(0)
+                    turn_ends = loop.time() + TURN_SECONDS
         except RpcChannelClosedException:
             # A peer that left is no error. The reader learns how the connection ended.
             if not self._is_ending():
