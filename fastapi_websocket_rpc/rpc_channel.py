@@ -741,7 +741,11 @@ class RpcChannel:
     async def async_call(
         self, name: str, args: Mapping[str, object] | None = None, call_id: str | None = None
     ) -> RpcPromise:
-        """Send a request, registering its promise before the peer can respond."""
+        """Send a request, registering its promise before the peer can respond.
+
+        The call stays saved until wait_for_response collects its reply. Pass the call_id of the
+        promise to clear_saved_call if you do not collect it, or if the method never replies.
+        """
         if self.isClosed() or self._stopped_reading:
             raise RpcChannelClosedException("Cannot send on a closed channel.")
         call_id = call_id or gen_uid()
