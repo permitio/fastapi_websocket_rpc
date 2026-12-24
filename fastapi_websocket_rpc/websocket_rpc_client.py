@@ -444,7 +444,7 @@ class WebSocketRpcClient:
         "retry": retry_if_exception(isNotForbbiden),
         "reraise": True,
     }
-    WAIT_FOR_INITIAL_CONNECTION = 1
+    WAIT_FOR_INITIAL_CONNECTION: float = 1
     MAX_CONNECTION_ATTEMPTS = 5
 
     def __init__(
@@ -675,19 +675,20 @@ class WebSocketRpcClient:
             await self.channel.close(INTERNAL_ERROR, "keep-alive failed")
 
     async def wait_on_rpc_ready(self) -> None:
-        """Reject a connected socket that never acknowledges an RPC ping."""
-        for _ in range(self.MAX_CONNECTION_ATTEMPTS):
-            try:
-                await asyncio.wait_for(self.ping(), self.WAIT_FOR_INITIAL_CONNECTION)
-            except TimeoutError:
-                continue
-            else:
-                return
-        raise TimeoutError("The server did not acknowledge the initial RPC ping.")
+        """Reject a connected socket that does not acknowledge an RPC ping in time."""
+        limit = self.WAIT_FOR_INITIAL_CONNECTION * self.MAX_CONNECTION_ATTEMPTS
+        try:
+            async with asyncio.timeout(limit):
+                await self._ping(timeout=None)
+        except TimeoutError as error:
+            raise TimeoutError("The server did not acknowledge the initial RPC ping.") from error
 
     async def ping(self) -> RpcResponse[Any]:
         """Send an RPC health check and verify the reply."""
-        answer = await self.channel.call("_ping_")
+        return await self._ping(timeout=DEFAULT_TIMEOUT)
+
+    async def _ping(self, timeout: Timeout) -> RpcResponse[Any]:
+        answer = await self.channel.call("_ping_", timeout=timeout)
         if answer.result != PING_RESPONSE:
             raise ValueError("The peer returned an invalid RPC ping response.")
         return answer

@@ -204,6 +204,33 @@ async def test_cancellation_ends_an_attempt_whatever_the_retry_predicate() -> No
             await cancel(client, connecting)
 
 
+class HurriedClient(WebSocketRpcClient):
+    WAIT_FOR_INITIAL_CONNECTION = 0.1
+
+
+async def test_reply_to_the_first_ping_may_be_slow() -> None:
+    async def answer_late(ws: ServerConnection) -> None:
+        async for message in ws:
+            await asyncio.sleep(HurriedClient.WAIT_FOR_INITIAL_CONNECTION * 2)
+            call_id = json.loads(message)["request"]["call_id"]
+            response = {"result": "pong", "result_type": "str", "call_id": call_id}
+            await ws.send(json.dumps({"response": response}))
+
+    async with rpc_peer(answer_late) as uri, HurriedClient(uri, retry_config=False) as client:
+        assert (await client.ping()).result == "pong"
+
+
+async def test_server_that_never_answers_the_first_ping_is_rejected() -> None:
+    async def ignore(ws: ServerConnection) -> None:
+        await ws.wait_closed()
+
+    async with rpc_peer(ignore) as uri:
+        client = HurriedClient(uri, retry_config=False)
+        with pytest.raises(TimeoutError, match="initial RPC ping"):
+            async with asyncio.timeout(AT_ONCE):
+                await client.__aenter__()
+
+
 @both_handlers
 async def test_cancelled_close_releases_the_socket(handler: Handler) -> None:
     async with mute_peer(handshake=True) as peer:

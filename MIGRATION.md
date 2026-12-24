@@ -51,6 +51,8 @@ the limit. The `websocket-client` transport has no such limit.
   `asyncio.to_thread` shares.
 - `close()` in another task ends the attempts too. The task that connects gets
   `RpcChannelClosedException`.
+- An attempt fails with `TimeoutError` if the server does not answer the first RPC ping
+  within 5 seconds. In 0.1.29 the client went on as if it were connected.
 - If the connection closes while the `on_connect` callbacks run, they are cancelled and the
   attempt fails with `RpcChannelClosedException`.
 - A failed keep-alive ping closes the connection with 1011. The ping fails after
