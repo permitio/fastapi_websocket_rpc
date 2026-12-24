@@ -7,8 +7,8 @@ from contextlib import suppress
 from contextvars import ContextVar
 from functools import partial
 from inspect import isawaitable
-from socket import SHUT_RDWR
-from threading import Event, Lock
+from socket import SHUT_RDWR, SHUT_WR
+from threading import Event, Lock, Timer
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 from urllib.parse import urlsplit
 
@@ -139,11 +139,13 @@ def _mark_as_reported(task: asyncio.Task[Any]) -> None:
         task.exception()
 
 
-def _wake_reader(connection: websocket.WebSocket) -> None:
-    """End the reads of other threads, which closing the descriptor does not."""
+def _wake_threads(connection: websocket.WebSocket) -> None:
+    """End the reads and sends of other threads, which closing the descriptor does not."""
     if (sock := connection.sock) is not None:
-        with suppress(OSError):
-            sock.shutdown(SHUT_RDWR)
+        # macOS refuses to shut down both directions once the peer has ended one.
+        for direction in (SHUT_RDWR, SHUT_WR):
+            with suppress(OSError):
+                sock.shutdown(direction)
 
 
 def _discard(connection: websocket.WebSocket) -> None:
@@ -194,6 +196,8 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self._websocket: websocket.WebSocket | None = None
         self._close: Close | None = None
         self._close_known = False
+        self._received_close: Close | None = None
+        self._answering: Timer | None = None
         self._failed = False
         self._ended = Event()
         self._idle = Event()
@@ -307,7 +311,7 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         if self._close is None:
             self._failed = True
             self._close = Close(CloseCode.INTERNAL_ERROR, "keepalive ping timeout")
-            _wake_reader(connection)
+            _wake_threads(connection)
 
     def _send_ping(self, connection: websocket.WebSocket) -> None:
         # The reader finds out when the connection is lost.
@@ -322,6 +326,7 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         opening: list[websocket.WebSocket] = []
         abandoned = Event()
         lock = Lock()
+        receive = partial(self._receive_frame, max_size)
 
         class LimitedWebSocket(socket_class):
             def __init__(self, **options: Any) -> None:
@@ -330,9 +335,7 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
 
             @override
             def recv_frame(self) -> object:
-                if max_size is not None:
-                    _check_next_frame(self, max_size)
-                return super().recv_frame()
+                return receive(self, super().recv_frame)
 
         def open_connection() -> websocket.WebSocket:
             connection = self._client.create_connection(
@@ -351,10 +354,28 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
             with lock:
                 abandoned.set()
                 for connection in opening:
-                    _wake_reader(connection)
+                    _wake_threads(connection)
                     if connection.connected:
                         connection.shutdown()
             raise
+
+    def _receive_frame(
+        self,
+        max_size: int | None,
+        connection: websocket.WebSocket,
+        receive: Callable[[], websocket.ABNF],
+    ) -> websocket.ABNF:
+        if max_size is not None:
+            _check_next_frame(connection, max_size)
+        frame = receive()
+        if frame.opcode == self._client.ABNF.OPCODE_CLOSE:
+            data = frame.data
+            self._received_close = Close.parse(data.encode() if isinstance(data, str) else data)
+            # websocket-client answers it before it returns it. A peer that no longer reads
+            # would hold that up for as long as a message is being sent.
+            self._answering = Timer(SEND_CLOSE_TIMEOUT, _wake_threads, [connection])
+            self._answering.start()
+        return frame
 
     @override
     async def send(self, msg: Frame) -> None:
@@ -422,8 +443,11 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         except self._client.WebSocketProtocolException:
             self._fail(connection, Close(CloseCode.PROTOCOL_ERROR, "protocol error"))
         except (self._client.WebSocketException, OSError):
-            self._end(connection, Close(CloseCode.ABNORMAL_CLOSURE, ""))
+            lost = Close(CloseCode.ABNORMAL_CLOSURE, "")
+            self._end(connection, self._received_close or lost)
         finally:
+            if self._answering is not None:
+                self._answering.cancel()
             self._idle.set()
         return None
 
@@ -468,7 +492,7 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
                 # A cancelled close still sends its frame, unless the peer does not read.
                 await asyncio.wait({sending}, timeout=SEND_CLOSE_TIMEOUT)
             finally:
-                _wake_reader(connection)
+                _wake_threads(connection)
                 if self._idle.is_set():
                     connection.shutdown()
                 self._release()

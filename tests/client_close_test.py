@@ -11,6 +11,7 @@ from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
 from fastapi_websocket_rpc import ProxyEnabledWebSocketClientHandler, WebSocketsClientHandler
+from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket
 
 if TYPE_CHECKING:
@@ -248,6 +249,30 @@ async def test_peer_that_is_still_sending_learns_why_its_message_was_refused(
         await transport.connect(uri, max_size=100)
         assert await transport.recv() is None
         assert await seen == 1009
+
+
+async def test_client_that_is_still_sending_learns_why_its_message_was_refused() -> None:
+    async def refuse(ws: ServerConnection) -> None:
+        ws.transport.pause_reading()
+        await asyncio.sleep(0.1)  # Until the message fills the buffers of the sockets.
+        ws.transport.write(b"\x88\x02" + (1009).to_bytes(2))
+        ws.transport.write_eof()
+        await ended.wait()
+        ws.transport.abort()
+
+    ended = asyncio.Event()
+    transport = ProxyEnabledWebSocketClientHandler()
+    async with peer(refuse) as uri:
+        await transport.connect(uri)
+        sending = asyncio.create_task(transport.send("x" * 2**24))
+        try:
+            async with asyncio.timeout(2):
+                assert await transport.recv() is None
+                assert transport.close_code == 1009
+                with pytest.raises(RpcChannelClosedException):
+                    await sending
+        finally:
+            ended.set()
 
 
 async def flood(ws: ServerConnection) -> None:
