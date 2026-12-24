@@ -474,3 +474,27 @@ async def test_single_request_may_exceed_the_limit(monkeypatch: pytest.MonkeyPat
     await asyncio.wait_for(methods.done.wait(), 3)
     await channel.close()
     await asyncio.wait_for(serving, 3)
+
+
+async def test_large_requests_of_a_quick_method_are_decoded_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    decoded = 0
+    loads = json.loads
+
+    def count(frame: Frame) -> object:
+        nonlocal decoded
+        decoded += 1
+        return loads(frame)
+
+    monkeypatch.setattr(json, "loads", count)
+    methods = Collector()
+    methods.resume.set()
+    transport = FrameTransport([_collect("x" * 10_000) for _ in range(10)])
+    channel = RpcChannel(methods, JsonSerializingWebSocket(transport))
+    serving = asyncio.create_task(channel.serve())
+    await _settle()
+    assert len(methods.values) == 10
+    assert decoded == 10
+    await channel.close()
+    await asyncio.wait_for(serving, 3)

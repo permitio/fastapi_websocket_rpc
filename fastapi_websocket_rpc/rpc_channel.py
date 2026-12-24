@@ -51,6 +51,8 @@ PAUSE_READING_BYTES = 16 * 1024 * 1024
 MAX_BACKLOG_BYTES = 128 * 1024 * 1024
 # A turn of the event loop costs as much as a quick request, so not every request gets one.
 TURN_SECONDS = 0.001
+# Decoding a message of this size again costs more than a turn.
+LARGE_FRAME_BYTES = 4096
 
 
 # Released peers receive this name for every string annotation and for types without a name.
@@ -344,6 +346,9 @@ class _Backlog:
             return waiting
         return RpcRequest.model_validate(json.loads(waiting)["request"])
 
+    def is_empty(self) -> bool:
+        return self._requests.empty()
+
     def is_full(self) -> bool:
         return self._bytes >= PAUSE_READING_BYTES
 
@@ -604,11 +609,15 @@ class RpcChannel:
                 raise
 
     async def _enqueue(self, request: RpcRequest) -> None:
+        frame = self._received_frame()
         try:
-            self._backlog.put(request, self._received_frame())
+            self._backlog.put(request, frame)
         except RpcRefusedError as refusal:
             await self._stop_reading(refusal)
             raise
+        if frame is not None and len(frame) >= LARGE_FRAME_BYTES:
+            # A quick method ends in this turn, and the next request need not wait.
+            await asyncio.sleep(0)
 
     def _received_frame(self) -> Frame | None:
         """Return the frame of the last message if it is certain how to decode it again."""
@@ -639,7 +648,7 @@ class RpcChannel:
             while not _is_cancelled():
                 await self._dispatch(await self._backlog.get())
                 # Quick requests may never suspend. Let the reader and other tasks run.
-                if loop.time() >= turn_ends:
+                if not self._backlog.is_empty() and loop.time() >= turn_ends:
                     await asyncio.sleep(0)
                     turn_ends = loop.time() + TURN_SECONDS
         except RpcChannelClosedException:
