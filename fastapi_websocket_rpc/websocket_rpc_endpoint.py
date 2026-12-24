@@ -179,6 +179,9 @@ class WebsocketRPCEndpoint:
     ) -> None:
         """Accept one connection and serve calls until disconnection.
 
+        Cancelling it runs the disconnect callbacks and sends no close frame. Call
+        ``websocket.close(code, reason)`` afterwards, or the peer sees a lost connection.
+
         Args:
             websocket: FastAPI WebSocket to accept.
             client_id: Optional client identifier for the context of the channel.

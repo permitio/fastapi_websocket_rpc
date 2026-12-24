@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import sys
+from contextlib import suppress
 from typing import TYPE_CHECKING
 
 import pytest
@@ -102,6 +103,30 @@ async def test_cancelled_main_loop_ends_everything(run_server: Server, when: str
         life.loop_task.cancel()
         await life.wait()
         assert life.loop_task.cancelled()
+
+
+async def test_application_chooses_the_close_frame_after_a_cancellation(
+    run_server: Server,
+) -> None:
+    ended: list[RpcChannel] = []
+
+    async def on_disconnect(channel: RpcChannel) -> None:
+        ended.append(channel)
+
+    endpoint = WebsocketRPCEndpoint(on_disconnect=[on_disconnect])
+    app = FastAPI()
+
+    @app.websocket("/ws")
+    async def route(websocket: WebSocket) -> None:
+        with suppress(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await endpoint.main_loop(websocket)
+        assert len(ended) == 1
+        await websocket.close(4001, "session expired")
+
+    async with run_server(app) as uri, connect(uri) as peer:
+        await asyncio.wait_for(peer.wait_closed(), 3)
+        assert (peer.close_code, peer.close_reason) == (4001, "session expired")
 
 
 async def test_cancellation_wins_over_an_error_while_cleaning_up(
