@@ -403,8 +403,12 @@ class RpcChannel:
                 except RpcRefusedError as refusal:
                     await self._stop_reading(refusal)
                     raise
-            while self._backlog.is_full() and not self.requests and not self._is_over():
+            while self._backlog.is_full() and not self._expects_reply() and not self._is_over():
                 await self._backlog.wait_for_change()
+
+    def _expects_reply(self) -> bool:
+        # A reply that nobody collected yet stays saved, together with its request.
+        return len(self.requests) > len(self.responses)
 
     async def _run_requests(self, *, connect: bool) -> None:
         try:

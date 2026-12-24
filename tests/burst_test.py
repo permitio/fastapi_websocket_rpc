@@ -17,6 +17,7 @@ from fastapi_websocket_rpc import (
     rpc_channel,
 )
 from fastapi_websocket_rpc.rpc_methods import NoResponse
+from fastapi_websocket_rpc.schemas import RpcResponse
 from tests.channel_test import Socket
 
 if TYPE_CHECKING:
@@ -151,6 +152,22 @@ async def test_reading_pauses_while_the_backlog_is_full(monkeypatch: pytest.Monk
     methods.resume.set()
     await asyncio.wait_for(methods.done.wait(), 3)
     assert socket.delivered == 50
+    await channel.close()
+    await asyncio.wait_for(serving, 3)
+
+
+async def test_reading_pauses_although_a_reply_was_not_collected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rpc_channel, "PAUSE_READING_BYTES", 100_000)
+    socket = ScriptedSocket(count=50, size=10_000)
+    channel = RpcChannel(Worker(), socket)
+    await channel.async_call("anything", call_id="1")
+    await channel.on_response(RpcResponse(result="", result_type="str", call_id="1"))
+    serving = asyncio.create_task(channel.serve())
+    await _settle()
+    assert 10 <= socket.delivered <= 12
+    assert channel.get_saved_response("1").result == ""
     await channel.close()
     await asyncio.wait_for(serving, 3)
 
