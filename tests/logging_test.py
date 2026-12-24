@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import logging
+import os
+import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -167,3 +170,25 @@ def test_uvicorn_mode_without_uvicorn_uses_the_root_logger(
     LoggingConfig().set_mode(LoggingModes.UVICORN)
     logging.getLogger("fastapi_ws_rpc.test").info("visible")
     assert caplog.messages == ["visible"]
+
+
+def test_loguru_mode_without_loguru_fails_when_selected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "loguru", None)
+    config = LoggingConfig()
+    config.set_mode(LoggingModes.SIMPLE)
+    with pytest.raises(RuntimeError, match=r"fastapi-websocket-rpc\[loguru\]"):
+        config.set_mode(LoggingModes.LOGURU)
+    assert config.get_mode() == LoggingModes.SIMPLE
+
+
+def test_loguru_setting_without_loguru_fails_at_import() -> None:
+    script = "import sys; sys.modules['loguru'] = None; import fastapi_websocket_rpc"
+    process = subprocess.run(  # noqa: S603 - the command is fixed.
+        [sys.executable, "-c", script],
+        env={**os.environ, ENV_VAR: "LOGURU"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert process.returncode == 1
+    assert "Install fastapi-websocket-rpc[loguru]" in process.stderr

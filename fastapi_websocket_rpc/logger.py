@@ -26,6 +26,16 @@ class LoggingModes(Enum):
 CONFIGURING_MODES = {LoggingModes.NO_LOGS, LoggingModes.UVICORN}
 
 
+def _loguru_logger() -> Logger:
+    try:
+        from loguru import logger  # noqa: PLC0415 - loguru is an optional dependency.
+    except ImportError as error:
+        raise RuntimeError(
+            "Install fastapi-websocket-rpc[loguru] for the LOGURU logging mode."
+        ) from error
+    return logger
+
+
 class _UvicornHandler(logging.Handler):
     """Pass records to the uvicorn.error logger, which writes them where Uvicorn logs.
 
@@ -60,7 +70,12 @@ class LoggingConfig:
 
         SIMPLE and LOGURU only undo an earlier UVICORN or NO_LOGS. Otherwise they keep the
         handlers, level and propagation that the application gave the fastapi_ws_rpc logger.
+
+        Raises:
+            RuntimeError: LOGURU needs the loguru extra.
         """
+        if mode == LoggingModes.LOGURU:
+            _loguru_logger()
         previous, self._mode = self._mode, mode
         if CONFIGURING_MODES.isdisjoint({previous, mode}):
             return
@@ -75,12 +90,12 @@ class LoggingConfig:
 
 
 logging_config = LoggingConfig()
+# A setting that cannot work must fail here, not while an error is logged.
+logging_config.get_mode()
 
 
 def get_logger(name: str) -> logging.Logger | Logger:
     """Get a logger for RPC modules and downstream integrations."""
     if logging_config.get_mode() == LoggingModes.LOGURU:
-        from loguru import logger  # noqa: PLC0415 - loguru is an optional dependency.
-
-        return logger
+        return _loguru_logger()
     return logging.getLogger(f"fastapi_ws_rpc.{name}")
