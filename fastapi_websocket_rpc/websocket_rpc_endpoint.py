@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
@@ -14,6 +15,7 @@ from fastapi_websocket_rpc.rpc_channel import (
     OnDisconnectCallback,
     OnErrorCallback,
     RpcChannel,
+    RpcChannelClosedException,
 )
 from fastapi_websocket_rpc.rpc_methods import RpcMethodsBase
 from fastapi_websocket_rpc.schemas import WebSocketFrameType
@@ -24,6 +26,10 @@ if TYPE_CHECKING:
 
     from fastapi_websocket_rpc.schemas import RpcMessage
     from fastapi_websocket_rpc.simplewebsocket import Frame, Transport
+
+MESSAGE_TOO_BIG = 1009
+# Starlette and the ASGI servers raise a RuntimeError for a message after a close.
+SOCKET_CLOSED_ERRORS = (WebSocketDisconnect, RuntimeError)
 
 
 class WebSocketSimplifier(SimpleWebSocket["Frame", "Frame"]):
@@ -56,10 +62,13 @@ class WebSocketSimplifier(SimpleWebSocket["Frame", "Frame"]):
     @override
     async def send(self, msg: Frame) -> None:
         """Send one frame in the configured format."""
-        if self.frame_type == WebSocketFrameType.Binary:
-            await self.websocket.send_bytes(msg if isinstance(msg, bytes) else msg.encode())
-        else:
-            await self.websocket.send_text(msg if isinstance(msg, str) else msg.decode())
+        try:
+            if self.frame_type == WebSocketFrameType.Binary:
+                await self.websocket.send_bytes(msg if isinstance(msg, bytes) else msg.encode())
+            else:
+                await self.websocket.send_text(msg if isinstance(msg, str) else msg.decode())
+        except SOCKET_CLOSED_ERRORS as error:
+            raise RpcChannelClosedException("The WebSocket connection is closed.") from error
 
     @override
     async def recv(self) -> Frame | None:
@@ -71,6 +80,16 @@ class WebSocketSimplifier(SimpleWebSocket["Frame", "Frame"]):
         except WebSocketDisconnect as disconnect:
             if self._close_code is None:
                 self._close_code, self._close_reason = disconnect.code, disconnect.reason
+            if (
+                disconnect.code == MESSAGE_TOO_BIG
+                and self.websocket.application_state == WebSocketState.CONNECTED
+            ):
+                get_logger("RPC_ENDPOINT").warning(
+                    f"RPC connection closed: a message was too big ({MESSAGE_TOO_BIG})"
+                )
+            return None
+        except RuntimeError:
+            # The application closed the socket itself.
             return None
 
     @override
@@ -81,8 +100,10 @@ class WebSocketSimplifier(SimpleWebSocket["Frame", "Frame"]):
             self.websocket.client_state,
         ):
             return
-        self._close_code, self._close_reason = code, reason
-        await self.websocket.close(code, reason)
+        # The ASGI server may have closed the connection before Starlette knows.
+        with suppress(*SOCKET_CLOSED_ERRORS):
+            await self.websocket.close(code, reason)
+            self._close_code, self._close_reason = code, reason
 
 
 class WebsocketRPCEndpoint:
@@ -139,7 +160,11 @@ class WebsocketRPCEndpoint:
             client_id: Optional client identifier supplied by the route.
             **kwargs: Connection options and context values for RpcChannel.
         """
-        await self.manager.connect(websocket)
+        try:
+            await self.manager.connect(websocket)
+        except (WebSocketDisconnect, OSError):
+            get_logger("RPC_ENDPOINT").debug("The peer left during the WebSocket handshake")
+            return
         channel = None
         try:
             transport = WebSocketSimplifier(websocket, frame_type=self._frame_type)

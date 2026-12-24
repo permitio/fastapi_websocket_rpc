@@ -32,7 +32,11 @@ class SimpleWebSocket(ABC, Generic[Outgoing, Incoming]):
 
     @abstractmethod
     async def send(self, msg: Outgoing) -> None:
-        """Send one message."""
+        """Send one message.
+
+        Raises:
+            RpcChannelClosedException: The connection is closed.
+        """
 
     @abstractmethod
     async def recv(self) -> Incoming | None:

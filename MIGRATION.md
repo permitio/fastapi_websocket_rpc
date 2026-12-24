@@ -47,6 +47,10 @@ connection logs one warning.
 - An `on_error` callback that fails is logged. It can raise `RpcRefusedError` to choose the
   close frame.
 - `RpcChannel.on_message` closes the channel after an error, then raises it.
+- A server method that calls a peer that left gets `RpcChannelClosedException`. The endpoint
+  logs no warning for a peer that left and does not call the `on_error` callbacks.
+- A custom `SimpleWebSocket` raises `RpcChannelClosedException` from `send` when it is closed.
+- A message over the size limit of the server closes with 1009 and logs one warning.
 - Use `register_connect_handler`, `register_disconnect_handler` and `register_error_handler`
   to add callbacks to an existing `WebsocketRPCEndpoint`.
 

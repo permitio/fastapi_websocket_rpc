@@ -161,6 +161,7 @@ class RpcChannel:
         self._disconnect_handlers: list[OnDisconnectCallback] = []
         self._error_handlers: list[OnErrorCallback] = []
         self._closed = asyncio.Event()
+        self._send_failed = False
         self._disconnect_task: asyncio.Task[None] | None = None
         self.close_code: int | None = None
         self.close_reason: str | None = None
@@ -192,7 +193,11 @@ class RpcChannel:
 
     async def send(self, data: RpcMessage) -> None:
         """Send an envelope to the peer."""
-        await self.socket.send(data)
+        try:
+            await self.socket.send(data)
+        except RpcChannelClosedException:
+            self._send_failed = True
+            raise
 
     async def receive(self) -> object | None:
         """Receive a decoded message from the transport."""
@@ -245,10 +250,15 @@ class RpcChannel:
         requests: asyncio.Queue[RpcRequest] = asyncio.Queue(maxsize=16)
 
         async def dispatch_requests() -> None:
-            if connect:
-                await self.on_connect()
-            while True:
-                await self._dispatch(await requests.get())
+            try:
+                if connect:
+                    await self.on_connect()
+                while True:
+                    await self._dispatch(await requests.get())
+            except RpcChannelClosedException:
+                # A peer that left is no error. The reader learns how the connection ended.
+                if not self._is_over():
+                    raise
 
         try:
             async with asyncio.TaskGroup() as tasks:
@@ -265,9 +275,12 @@ class RpcChannel:
         await self._close_after(error)
         raise error
 
+    def _is_over(self) -> bool:
+        return self.isClosed() or self._send_failed or self.socket.close_code is not None
+
     async def _close_after(self, error: Exception) -> None:
         """Tell the peer why ``error`` ends the connection, without the text of the error."""
-        if self.isClosed():
+        if self._is_over():
             return
         if isinstance(error, RpcRefusedError):
             code, reason = error.code, error.reason
@@ -310,7 +323,8 @@ class RpcChannel:
         try:
             await self.on_request(message)
         except Exception as error:
-            await self._notify_error(error)
+            if not (isinstance(error, RpcChannelClosedException) and self._is_over()):
+                await self._notify_error(error)
             raise
 
     async def _notify_error(self, error: Exception) -> None:
