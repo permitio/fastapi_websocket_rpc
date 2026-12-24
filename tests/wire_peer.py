@@ -317,7 +317,8 @@ async def unknown_method(client: WebSocketRpcClient) -> object:
 
 
 async def contradicting_result(client: WebSocketRpcClient) -> object:
-    return await end_of(client, client.other.invalid())
+    error = await error_of(client.call("invalid", timeout=0.5))
+    return [error, (await client.other.echo(text="still open")).result]
 
 
 async def refused_without_close(client: WebSocketRpcClient) -> object:

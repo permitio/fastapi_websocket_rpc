@@ -68,13 +68,23 @@ async def test_quoted_annotation_is_applied(name: str, reply: str) -> None:
     assert await sent_frames(NewlyAnsweredMethods(), name) == frames(reply)
 
 
-async def test_result_that_contradicts_its_annotation_closes_the_channel() -> None:
+async def test_result_that_contradicts_its_annotation_gets_no_reply() -> None:
+    errors: list[Exception] = []
+
+    async def on_error(_channel: RpcChannel, error: Exception) -> None:
+        errors.append(error)
+
     transport = Socket()
     channel = RpcChannel(ResultMethods(), transport)
-    with pytest.raises(ValidationError):
-        await channel.on_message({"request": {"method": "invalid", "call_id": "1"}})
+    channel.register_error_handler([on_error])
+    await channel.on_message({"request": {"method": "invalid", "call_id": "1"}})
     assert transport.sent == []
-    assert (channel.close_code, channel.close_reason) == (1011, "internal error")
+    assert [type(error) for error in errors] == [ValidationError]
+    assert not channel.isClosed()
+    await channel.on_message({"request": {"method": "text", "call_id": "1"}})
+    assert [message.model_dump_json() for message in transport.sent] == frames(
+        RELEASED_REPLIES["text"]
+    )
 
 
 def test_every_result_method_has_an_expected_reply() -> None:

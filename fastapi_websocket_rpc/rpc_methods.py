@@ -25,8 +25,8 @@ class RpcMethodsBase:
     `-> str`, the peer receives `str(value)`, so `None` arrives as `"None"`. A string
     annotation, including every annotation under `from __future__ import annotations`,
     validates in the same way and is named `"unknown-type"`. One that cannot be resolved
-    at run time sends the value unchanged. A value that does not match ends the
-    connection. Return `NoResponse` to send no reply.
+    at run time sends the value unchanged. A value that does not match is logged and
+    gets no reply. Return `NoResponse` to send no reply.
     """
 
     _channel: "RpcChannel | None" = None

@@ -88,8 +88,9 @@ result is converted with `str()`, so `return a + b` sends `"3"` and `return None
 
 A string annotation that cannot be resolved at run time, such as a name imported under
 `TYPE_CHECKING`, sends the value as it is. If a value does not match its annotation, the
-connection closes with code 1011. The caller should rely on `result`. `result_type` is
-informative.
+method's side logs a warning, runs its `on_error` callbacks and sends no reply. The
+connection stays open, so set a timeout in the caller. Rely on `result`, since
+`result_type` is informative.
 
 ## Call back from the server
 

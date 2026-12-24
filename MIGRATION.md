@@ -14,8 +14,8 @@ Check the dependency ranges and optional extras in [pyproject.toml](pyproject.to
 
 A reply carries the same `result` and `result_type` as in 0.1.29. The
 [README](README.md#annotate-what-a-method-returns) lists them for each kind of annotation.
-A value that does not match its annotation closes the connection. In 0.1.29 the caller
-waited for a reply that never came.
+A value that does not match its annotation still gets no reply and leaves the connection
+open.
 
 String annotations now work for every type, also under `from __future__ import annotations`.
 In 0.1.29, one that names a model, a `typing` name or a `TYPE_CHECKING`-only import ended

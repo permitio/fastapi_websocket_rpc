@@ -129,7 +129,6 @@ CLOSED = "RpcChannelClosedException"
     [
         ("refused", [CLOSED, 1008, "not allowed"]),
         ("unknown_method", [CLOSED, 1008, "The requested RPC method is not available."]),
-        ("contradicting_result", [CLOSED, 1011, "internal error"]),
     ],
 )
 def test_released_client_sees_why_it_is_closed(
@@ -152,6 +151,14 @@ def test_client_closes_after_a_bad_message_of_a_released_server(
     end = exchange((released_python, sys.executable), scenario)
     assert isinstance(end, list)
     assert end[1] == code
+
+
+def test_result_that_contradicts_its_annotation_keeps_the_connection(released_python: str) -> None:
+    end = exchange((released_python, sys.executable), "contradicting_result")
+    assert end == ["TimeoutError", "still open"]
+    # The released client raises the same error for a timeout as for a closed connection.
+    end = exchange((sys.executable, released_python), "contradicting_result")
+    assert end == [CLOSED, "still open"]
 
 
 def test_timeout_ends_a_call_that_a_released_server_drops(released_python: str) -> None:
@@ -197,11 +204,7 @@ def reply_frames(uri: str, name: str) -> list[str]:
 
 
 def test_replies_have_the_released_bytes(released_python: str) -> None:
-    # A result that does not match its annotation gets no reply.
-    names = [
-        *(name for name, reply in RELEASED_REPLIES.items() if reply is not None),
-        "_get_channel_id_",
-    ]
+    names = [*RELEASED_REPLIES, "_get_channel_id_"]
     with (
         running_server(released_python) as (released, _),
         running_server(sys.executable) as (current, _),
