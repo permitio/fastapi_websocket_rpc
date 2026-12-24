@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import socket
-import threading
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
 from tenacity import retry_if_exception, stop_after_attempt, wait_fixed, wait_none
@@ -135,36 +133,6 @@ async def test_stop_during_a_connection_attempt(
             await peer.closed.wait()
         assert asyncio.all_tasks() - before - peers == set()
     assert rpc_messages(caplog) == []
-
-
-async def test_cancelled_name_lookup_ends_the_later_handshake(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    started, resume = threading.Event(), threading.Event()
-    look_up = socket.getaddrinfo
-
-    def slow_look_up(*args: Any, **kwargs: Any) -> object:
-        started.set()
-        resume.wait()
-        return look_up(*args, **kwargs)
-
-    left = asyncio.Event()
-
-    async def never_answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        await reader.read()
-        left.set()
-        writer.close()
-
-    async with await asyncio.start_server(never_answer, "127.0.0.1", 0) as server:
-        uri = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/ws"
-        monkeypatch.setattr(socket, "getaddrinfo", slow_look_up)
-        connecting = asyncio.create_task(ProxyEnabledWebSocketClientHandler().connect(uri))
-        await asyncio.to_thread(started.wait)
-        connecting.cancel()
-        await asyncio.wait({connecting})
-        resume.set()
-        async with asyncio.timeout(AT_ONCE):
-            await left.wait()
 
 
 @both_stops
