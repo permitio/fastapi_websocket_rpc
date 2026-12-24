@@ -50,7 +50,8 @@ class SimpleWebSocket(ABC, Generic[Outgoing, Incoming]):
     async def close(self, code: int = 1000, reason: str = "") -> None:
         """Close the transport with a WebSocket status code and a reason for the peer.
 
-        Closing a transport that is closed already does nothing.
+        Closing a transport that is closed already does nothing. When this is cancelled, it
+        must drop the connection.
         """
 
 

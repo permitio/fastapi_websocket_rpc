@@ -122,8 +122,10 @@ async def test_call_after_a_malformed_message_keeps_its_refusal() -> None:
 class SlowlyClosing(WebSocketsClientHandler):
     @override
     async def close(self, code: int = 1000, reason: str = "") -> None:
-        await asyncio.sleep(0.05)
-        await super().close(code, reason)
+        try:
+            await asyncio.sleep(0.05)
+        finally:
+            await super().close(code, reason)
 
 
 @pytest.mark.parametrize("closed_by_method", ["own client", "other client"])
@@ -172,6 +174,7 @@ async def test_clients_that_close_each_other_end(
         for _ in clients:
             await started.acquire()
         closes = [asyncio.create_task(client.close()) for client in clients if closed_outside]
-        tasks = {task for task in asyncio.all_tasks() - before if "fastapi_websocket" in repr(task)}
+        # These include the tasks of the server, which end when it sees the connections close.
+        tasks = asyncio.all_tasks() - before
         _, pending = await asyncio.wait([*tasks, *closes], timeout=2)
         assert pending == set()

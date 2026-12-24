@@ -129,7 +129,7 @@ not run.
 ### Your own transport or serializing socket
 
 - The socket given to `RpcChannel`, and a transport class, must derive from `SimpleWebSocket`.
-- `close` must accept `close(code, reason)`.
+- `close` must accept `close(code, reason)`, and drop the connection when it is cancelled.
 - `send` must raise `RpcChannelClosedException` when the connection is closed.
 - The channel reads `close_code` and `close_reason`. Override them to report how a connection
   ended.
