@@ -255,6 +255,52 @@ async def test_on_disconnect_runs_once_for_concurrent_closes(
     assert _warnings(caplog) == ["An RPC disconnect callback failed (RuntimeError)"]
 
 
+@pytest.mark.parametrize("together", [True, False])
+async def test_disconnect_callbacks_that_close_each_other(*, together: bool) -> None:
+    channels = [RpcChannel(RpcMethodsBase(), Socket()) for _ in range(2)]
+    ended: list[RpcChannel] = []
+
+    async def close_the_other(channel: RpcChannel) -> None:
+        await asyncio.sleep(0)
+        await channels[channel is channels[0]].close()
+        ended.append(channel)
+
+    for channel in channels:
+        channel.register_disconnect_handler([close_the_other])
+    closing = channels if together else channels[:1]
+    async with asyncio.timeout(3):
+        await asyncio.gather(*(channel.close() for channel in closing))
+        await asyncio.gather(*(channel.close() for channel in channels))
+    assert set(ended) == set(channels)
+
+
+async def test_task_of_a_disconnect_callback_waits_for_later_channels() -> None:
+    events: list[str] = []
+    later: list[asyncio.Task[None]] = []
+    resume = asyncio.Event()
+
+    async def slow(_channel: RpcChannel) -> None:
+        await asyncio.sleep(0.01)
+        events.append("callback")
+
+    async def use_another_channel() -> None:
+        await resume.wait()
+        channel = RpcChannel(RpcMethodsBase(), Socket())
+        channel.register_disconnect_handler([slow])
+        await channel.close()
+        events.append("closed")
+
+    async def reconnect(_channel: RpcChannel) -> None:
+        later.append(asyncio.create_task(use_another_channel()))
+
+    channel = RpcChannel(RpcMethodsBase(), Socket())
+    channel.register_disconnect_handler([reconnect])
+    await channel.close()
+    resume.set()
+    await asyncio.wait_for(later[0], 3)
+    assert events == ["callback", "closed"]
+
+
 async def test_serializer_that_fails_to_start_closes_the_socket(
     run_server: Server, caplog: pytest.LogCaptureFixture
 ) -> None:

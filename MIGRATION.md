@@ -82,7 +82,8 @@ reply, so set a timeout. Each method logs this once per connection.
 - A custom `SimpleWebSocket` must accept `close(code, reason)`. Override its `close_code` and
   `close_reason` properties to report them.
 - The `on_disconnect` callbacks run once. One that fails is logged and does not stop the
-  others. `close()` waits for them, even if another task closed the channel first.
+  others. `close()` waits for them, even if another task closed the channel first. Only in
+  an `on_disconnect` callback it does not wait, so two channels can close each other.
 - `close()` gives the transport 20 seconds, so a peer that never reads cannot hold it up.
 - When an `on_connect` callback fails, the others are cancelled. A method or callback that
   ends as cancelled on its own counts as failed.

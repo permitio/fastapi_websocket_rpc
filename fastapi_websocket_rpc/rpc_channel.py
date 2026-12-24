@@ -137,8 +137,8 @@ OnDisconnectCallback = Callable[["RpcChannel"], Awaitable[object]]
 OnErrorCallback = Callable[["RpcChannel", Exception], Awaitable[object]]
 Timeout = float | None | type[DEFAULT_TIMEOUT]
 
-# The channel whose disconnect callbacks the current task belongs to.
-_disconnecting: ContextVar[RpcChannel | None] = ContextVar("_disconnecting", default=None)
+# The task that runs the disconnect callbacks to which the current code belongs.
+_disconnecting: ContextVar[asyncio.Task[Any] | None] = ContextVar("_disconnecting", default=None)
 
 
 def _cut_reason(reason: str) -> str:
@@ -544,17 +544,19 @@ class RpcChannel:
     async def on_disconnect(self) -> None:
         """Release waiting callers and run the disconnect callbacks once per connection.
 
-        Every caller waits until the callbacks end, except a callback itself. They finish
-        even if a caller is cancelled. A callback that fails is logged.
+        Every caller waits until the callbacks end, except a disconnect callback of this or
+        another channel: two channels that close each other would wait forever. The callbacks
+        finish even if a caller is cancelled. One that fails is logged.
         """
         self._mark_closed(None, None)
         if self._disconnect_task is None:
             self._disconnect_task = asyncio.create_task(self._run_disconnect_handlers())
-        if _disconnecting.get() is not self:
+        running = _disconnecting.get()
+        if running is None or running.done():
             await asyncio.shield(self._disconnect_task)
 
     async def _run_disconnect_handlers(self) -> None:
-        _disconnecting.set(self)
+        _disconnecting.set(asyncio.current_task())
         if self._remote_id is not None:
             self._remote_id.cancel()
             await asyncio.gather(self._remote_id, return_exceptions=True)
