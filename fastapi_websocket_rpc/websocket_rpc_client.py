@@ -391,9 +391,8 @@ class WebSocketsClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self._close_known = True
         close = _first_close(closed)
         if close is closed.sent and close.code == CloseCode.MESSAGE_TOO_BIG:
-            protocol = self._connection.protocol
-            limit = protocol.max_message_size or protocol.max_fragment_size
-            close = Close(close.code, f"a message is over max_size, {limit} bytes")
+            # The server uses the same words for a message over its own limit.
+            close = Close(close.code, f"this client refused a message: {close.reason}")
         _warn_connection_closed(close)
 
     @override

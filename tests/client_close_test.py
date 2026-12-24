@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 import pytest
+from websockets.asyncio.messages import MAX_FRAGMENTS
 from websockets.asyncio.server import serve
 
 from fastapi_websocket_rpc import ProxyEnabledWebSocketClientHandler, WebSocketsClientHandler
@@ -118,9 +119,9 @@ async def test_local_close_sends_its_code_and_logs_nothing(
     assert rpc_messages(caplog) == []
 
 
-@pytest.mark.parametrize("max_size", [100, (None, 100)])
+@pytest.mark.parametrize("max_size", [100, (None, 100), (1000, 100)])
 async def test_message_over_max_size_is_logged_with_the_limit(
-    caplog: pytest.LogCaptureFixture, max_size: int | tuple[None, int]
+    caplog: pytest.LogCaptureFixture, max_size: int | tuple[int | None, int]
 ) -> None:
     seen = asyncio.get_running_loop().create_future()
 
@@ -136,8 +137,24 @@ async def test_message_over_max_size_is_logged_with_the_limit(
         assert transport.close_code == 1009
         assert await seen == 1009
     [message] = rpc_messages(caplog)
-    assert "max_size" in message
-    assert "100 bytes" in message
+    assert "this client refused a message" in message
+    assert "exceeds limit of 100 bytes" in message
+
+
+async def test_message_with_too_many_frames_is_logged_as_such(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def send(ws: ServerConnection) -> None:
+        ws.transport.write(b"\x01\x01x" + b"\x00\x01x" * MAX_FRAGMENTS)
+        await ws.wait_closed()
+
+    transport = WebSocketsClientHandler()
+    async with peer(send) as uri:
+        await transport.connect(uri, max_size=None)
+        assert await transport.recv() is None
+        assert transport.close_code == 1009
+    [message] = rpc_messages(caplog)
+    assert "this client refused a message: too many fragments" in message
 
 
 @both_handlers
