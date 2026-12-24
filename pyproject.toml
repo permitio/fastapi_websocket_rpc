@@ -83,7 +83,6 @@ ban-relative-imports = "all"
     "ASYNC109", # Call-level timeouts are part of the public API.
 ]
 "fastapi_websocket_rpc/websocket_rpc_client.py" = [
-    "N802", # Preserve the public retry predicate.
     "PLR0913", # Constructor options select transports and callback hooks.
     "ASYNC109", # The client forwards per-call timeout overrides.
 ]

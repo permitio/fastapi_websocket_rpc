@@ -93,6 +93,8 @@ sends the same headers and cookies to every target.
 - `OnConnectCallback`, `OnDisconnectCallback` and `OnErrorCallback` are types, no longer
   functions.
 - `EXPOSED_BUILT_IN_METHODS` is a `frozenset`, so you cannot add methods to it.
+- The retry predicate of `websocket_rpc_client` for HTTP 401 and 403 is private. Read it from
+  `WebSocketRpcClient.DEFAULT_RETRY_CONFIG["retry"]`.
 - These names are gone: `requests`, `responses` and `logerror` of `WebSocketRpcClient`,
   `LoggingMode`, `LoggingConfig.config_template` and `LoggingConfig.UVICORN_LOGGERS` in
   `logger`, and the `logger` variable of each module. `client.channel` has the `requests`

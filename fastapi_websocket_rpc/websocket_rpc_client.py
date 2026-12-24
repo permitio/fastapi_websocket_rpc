@@ -418,9 +418,9 @@ class WebSocketsClientHandler(SimpleWebSocket["Frame", "Frame"]):
             raise
 
 
-def isNotForbbiden(value: BaseException) -> bool:
+def _is_not_forbidden(error: BaseException) -> bool:
     """Retry connection failures except HTTP 401 and 403 responses."""
-    return _status_code(value) not in {401, 403}
+    return _status_code(error) not in {401, 403}
 
 
 class WebSocketRpcClient:
@@ -449,7 +449,7 @@ class WebSocketRpcClient:
 
     DEFAULT_RETRY_CONFIG: ClassVar[dict[str, Any]] = {
         "wait": wait_random_exponential(min=0.1, max=120),
-        "retry": retry_if_exception(isNotForbbiden),
+        "retry": retry_if_exception(_is_not_forbidden),
         "reraise": True,
     }
     WAIT_FOR_INITIAL_CONNECTION: float = 1
