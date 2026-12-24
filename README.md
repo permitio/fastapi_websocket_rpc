@@ -117,6 +117,9 @@ The [bidirectional examples][examples] show how to use
   connection. The waiting caller gets `RpcChannelClosedException`, and the peer sees code 1011
   without the text of the error. Raise `RpcRefusedError(reason)` to close with 1008 and a
   reason that the peer sees. Pass `on_error=[callback]` to see the exceptions on your side.
+  It does not run for an `on_connect` callback that fails. On the endpoint, such a failure only
+  logs a warning with the type of the error and the line. The client raises the error from
+  `async with` once its attempts end.
 - **Transport** — The default client uses `websockets`. It accepts
   `additional_headers` and `proxy` as connection options. For the alternative transport,
   install `uv add 'fastapi-websocket-rpc[websocket-client]'` and pass
