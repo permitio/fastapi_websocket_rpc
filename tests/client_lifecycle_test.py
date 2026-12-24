@@ -3,8 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any
+from contextlib import asynccontextmanager, contextmanager
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from fastapi import FastAPI
@@ -26,7 +26,7 @@ from fastapi_websocket_rpc import (
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException, RpcRefusedError
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 
     from websockets.asyncio.server import ServerConnection
 
@@ -49,8 +49,21 @@ class MutePeer:
         self.reached = asyncio.Event()
         self.closed = asyncio.Event()
         self._handshake = handshake
+        self._transports: list[asyncio.Transport] = []
+
+    @contextmanager
+    def paused(self) -> Generator[None]:
+        """Read nothing during the block, so that the client cannot send much more."""
+        for transport in self._transports:
+            transport.pause_reading()
+        try:
+            yield
+        finally:
+            for transport in self._transports:
+                transport.resume_reading()
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._transports.append(cast("asyncio.Transport", writer.transport))
         request = await reader.readuntil(b"\r\n\r\n")
         if self._handshake:
             headers = dict(line.split(": ", 1) for line in request.decode().split("\r\n")[1:-2])

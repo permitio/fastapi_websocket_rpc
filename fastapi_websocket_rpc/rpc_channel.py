@@ -22,13 +22,16 @@ from weakref import WeakKeyDictionary
 from pydantic import TypeAdapter, ValidationError
 
 from fastapi_websocket_rpc.logger import describe_error, get_logger
-from fastapi_websocket_rpc.rpc_methods import EXPOSED_BUILT_IN_METHODS, NoResponse
+from fastapi_websocket_rpc.rpc_methods import (
+    EXPOSED_BUILT_IN_METHODS,
+    NoResponse,
+    RpcMethodsBase,
+)
 from fastapi_websocket_rpc.schemas import RpcMessage, RpcRequest, RpcResponse
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket
 from fastapi_websocket_rpc.utils import gen_uid
 
 if TYPE_CHECKING:
-    from fastapi_websocket_rpc.rpc_methods import RpcMethodsBase
     from fastapi_websocket_rpc.simplewebsocket import Frame, SimpleWebSocket
 
 POLICY_VIOLATION = 1008
@@ -396,6 +399,8 @@ class RpcChannel:
         self._socket_released = asyncio.Event()
         self._backlog = _Backlog()
         self._awaited: set[RpcPromise] = set()
+        self._accepts_requests = False
+        self._pong: asyncio.Task[None] | None = None
         self._methods_without_reply: set[str] = set()
         self._failed_method: str | None = None
         self._send_lock = asyncio.Lock()
@@ -528,7 +533,8 @@ class RpcChannel:
     async def serve(self, *, connect: bool = False) -> None:
         """Read replies even while a local method awaits an RPC on the same socket.
 
-        One worker runs the requests in order, however many arrive at once. The channel
+        One worker runs the requests in order, however many arrive at once. Only a ping
+        overtakes them, unless the methods object has a ``_ping_`` of its own. The channel
         reads ahead, so that replies and WebSocket pings do not wait behind requests. Past
         16 MiB of waiting requests it stops reading until some of them ran. While a local
         call waits for its reply it reads on, and refuses the peer past 128 MiB.
@@ -544,11 +550,12 @@ class RpcChannel:
         try:
             async with asyncio.TaskGroup() as tasks:
                 worker = tasks.create_task(self._run_requests(connect=connect))
-                reader = tasks.create_task(self._read())
+                reader = tasks.create_task(self._read(tasks))
                 released = tasks.create_task(self._socket_released.wait())
                 await asyncio.wait([reader, released], return_when=asyncio.FIRST_COMPLETED)
-                for task in (worker, reader, released):
-                    task.cancel()
+                for task in (worker, reader, released, self._pong):
+                    if task is not None:
+                        task.cancel()
         except ExceptionGroup as group:
             error = _first_error(group)
         else:
@@ -561,13 +568,16 @@ class RpcChannel:
         await self.close_after(error)
         raise error
 
-    async def _read(self) -> None:
+    async def _read(self, tasks: asyncio.TaskGroup) -> None:
         try:
             while (message := await self._receive_message()) is not None:
                 if message.response is not None:
                     await self.on_response(message.response)
                 if message.request is not None:
-                    await self._enqueue(message.request)
+                    if self._can_answer_now(message.request):
+                        self._pong = tasks.create_task(self._answer_ping(message.request))
+                    else:
+                        await self._enqueue(message.request)
                 # Otherwise it stays in memory until the next message arrives.
                 del message
                 while self._backlog.is_full() and not self._awaited and not self._is_over():
@@ -575,6 +585,23 @@ class RpcChannel:
         finally:
             # A cancelled method may wait for a call of its own before it ends.
             self._end_calls()
+
+    def _can_answer_now(self, request: RpcRequest) -> bool:
+        """Return whether the request is a ping that need not wait for its turn."""
+        if request.method != "_ping_" or not self._accepts_requests:
+            return False
+        if self._pong is not None and not self._pong.done():
+            # Answers must not pile up for a peer that does not read them.
+            return False
+        return getattr(self.methods._ping_, "__func__", None) is RpcMethodsBase._ping_
+
+    async def _answer_ping(self, ping: RpcRequest) -> None:
+        # Not in the reader, which has to go on while the peer does not read the answer.
+        try:
+            await self._dispatch(ping)
+        except RpcChannelClosedException:
+            if not self._is_ending():
+                raise
 
     async def _enqueue(self, request: RpcRequest) -> None:
         try:
@@ -605,6 +632,7 @@ class RpcChannel:
         try:
             if connect:
                 await self.on_connect()
+            self._accepts_requests = True
             loop = asyncio.get_running_loop()
             turn_ends = loop.time() + TURN_SECONDS
             # A method or callback may have ignored that the connection ended.

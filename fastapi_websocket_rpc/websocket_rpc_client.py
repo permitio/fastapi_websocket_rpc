@@ -117,6 +117,12 @@ def _check_uri(uri: str) -> None:
         raise InvalidURI(uri, "it needs the scheme ws or wss, and a host")
 
 
+def _check_pong(answer: RpcResponse[Any]) -> RpcResponse[Any]:
+    if answer.result != PING_RESPONSE:
+        raise ValueError("The peer returned an invalid RPC ping response.")
+    return answer
+
+
 def _mark_as_reported(reader: asyncio.Task[None]) -> None:
     """Keep asyncio from logging the error, with its text, that the channel has logged."""
     if not reader.cancelled():
@@ -549,8 +555,8 @@ class WebSocketRpcClient:
         on_disconnect: Callbacks that run once when a connection ended.
         on_error: Callbacks for the error of a failed message, which they also take.
         keep_alive: Seconds between RPC pings, 0 for none. The connection closes when the
-            server does not answer one within default_response_timeout. It answers after the
-            requests that came before, so allow for the slowest method.
+            server does not answer one within default_response_timeout. While other calls
+            wait for their replies it stays open, because a server of 0.1.x answers in order.
         serializing_socket_cls: Encodes and decodes the messages on top of the transport.
         websocket_client_handler_cls: Transport, WebSocketsClientHandler by default.
         **kwargs: Options for the connect call of the transport's library, such as
@@ -784,13 +790,32 @@ class WebSocketRpcClient:
         try:
             while True:
                 await asyncio.sleep(self._keep_alive_interval)
-                await self.ping()
+                await self._check_server()
         except RpcChannelClosedException:
             # The reader reports how the connection ended.
             return
         except Exception as error:  # noqa: BLE001 - any failure ends the connection.
             get_logger("RPC_CLIENT").warning(f"RPC keep-alive failed ({type(error).__name__})")
             await self.channel.close(INTERNAL_ERROR, "keep-alive failed")
+
+    async def _check_server(self) -> None:
+        """Raise TimeoutError if the server does not answer a ping and runs no call either."""
+        limit = self.channel.default_response_timeout
+        deadline = None if limit is None else asyncio.get_running_loop().time() + limit
+        calls_wait = self._calls_wait()
+        async with asyncio.timeout_at(deadline):
+            ping = await self.channel.async_call("_ping_")
+        try:
+            async with asyncio.timeout_at(deadline):
+                _check_pong(await self.channel.wait_for_response(ping, timeout=None))
+        except TimeoutError:
+            # A server of 0.1.x answers after the calls that came before. The pings of the
+            # transport find one that is gone.
+            if not calls_wait and not self._calls_wait():
+                raise
+
+    def _calls_wait(self) -> bool:
+        return bool(self.channel._awaited)  # noqa: SLF001 - the client owns its channel.
 
     async def wait_on_rpc_ready(self) -> None:
         """Wait until the server answers an RPC ping, for 5 seconds at most.
@@ -809,10 +834,7 @@ class WebSocketRpcClient:
         return await self._ping(timeout=DEFAULT_TIMEOUT)
 
     async def _ping(self, timeout: Timeout) -> RpcResponse[Any]:
-        answer = await self.channel.call("_ping_", timeout=timeout)
-        if answer.result != PING_RESPONSE:
-            raise ValueError("The peer returned an invalid RPC ping response.")
-        return answer
+        return _check_pong(await self.channel.call("_ping_", timeout=timeout))
 
     def _cancel_keep_alive_task(self) -> None:
         if self._keep_alive_task is not None:

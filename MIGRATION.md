@@ -66,7 +66,10 @@ sends the same headers and cookies to every target.
 - If the connection closes while the `on_connect` callbacks run, they are cancelled and the
   attempt fails with `RpcChannelClosedException`.
 - A failed keep-alive ping closes the connection with 1011. The ping fails after
-  `default_response_timeout`. Without that option it waits for the reply.
+  `default_response_timeout`. Without that option it waits for the reply. A ping without an
+  answer does not count while other calls of the client wait for their replies.
+- Both sides answer a ping while a method runs. In 0.1.29 the ping waited for the requests
+  that came before it, and it still does if your methods class overrides `_ping_`.
 - A call on a lost connection raises `RpcChannelClosedException` with both transports, not
   the exception of the WebSocket library.
 - Each failed attempt logs one warning without a traceback. The transports log nothing when
