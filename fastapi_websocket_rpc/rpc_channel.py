@@ -194,6 +194,11 @@ def _first_error(group: ExceptionGroup[Exception]) -> Exception:
     return _first_error(error) if isinstance(error, ExceptionGroup) else error
 
 
+def _count_cancellations() -> int:
+    task = asyncio.current_task()
+    return 0 if task is None else task.cancelling()
+
+
 class _Backlog:
     """Requests that wait for their turn, in order."""
 
@@ -414,6 +419,7 @@ class RpcChannel:
         An error of a method or a connect callback closes the channel, then is raised here.
         After a pydantic ValidationError of a method the caller only gets no reply.
         """
+        cancellations = _count_cancellations()
         try:
             async with asyncio.TaskGroup() as tasks:
                 worker = tasks.create_task(self._run_requests(connect=connect))
@@ -426,6 +432,11 @@ class RpcChannel:
             error = _first_error(group)
         else:
             return
+        if _count_cancellations() > cancellations:
+            # A method failed while it was cancelled. The task group drops the cancellation
+            # before Python 3.13. Later versions cancel this task again, at its next await.
+            await asyncio.sleep(0)
+            raise asyncio.CancelledError
         await self.close_after(error)
         raise error
 

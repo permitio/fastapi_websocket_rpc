@@ -104,6 +104,29 @@ async def test_cancelled_main_loop_ends_everything(run_server: Server, when: str
         assert life.loop_task.cancelled()
 
 
+async def test_cancellation_wins_over_an_error_while_cleaning_up(
+    run_server: Server, caplog: pytest.LogCaptureFixture
+) -> None:
+    class FailingCleanup(Methods):
+        @override
+        async def hang(self) -> None:
+            try:
+                await super().hang()
+            finally:
+                raise RuntimeError("private detail")
+
+    methods = FailingCleanup()
+    life = Life(WebsocketRPCEndpoint(methods))
+    async with run_server(life.app) as uri, connect(uri) as peer:
+        await peer.send('{"request":{"method":"hang"}}')
+        await asyncio.wait_for(methods.running.wait(), 3)
+        assert life.loop_task is not None
+        life.loop_task.cancel()
+        await life.wait()
+    assert life.loop_task.cancelled()
+    assert _warnings(caplog) == []
+
+
 async def test_peer_leaves_while_on_connect_hangs(
     run_server: Server, caplog: pytest.LogCaptureFixture
 ) -> None:
