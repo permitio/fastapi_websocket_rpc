@@ -9,6 +9,7 @@ from typing_extensions import override
 
 from fastapi_websocket_rpc import (
     RpcChannel,
+    RpcChannelClosedException,
     RpcMethodsBase,
     RpcRefusedError,
     WebSocketRpcClient,
@@ -170,6 +171,15 @@ async def test_reading_goes_on_up_to_the_limit_while_a_reply_is_missing(
     monkeypatch.setattr(rpc_channel, "MAX_BACKLOG_BYTES", 500_000)
     methods, socket = Worker(), ScriptedSocket(count=1000, size=10_000)
     channel = RpcChannel(methods, socket)
+    errors: list[Exception] = []
+
+    async def on_error(channel: RpcChannel, error: Exception) -> None:
+        errors.append(error)
+        # No reply can arrive any more, so this must not wait for one.
+        with pytest.raises(RpcChannelClosedException):
+            await channel.other.explain()
+
+    channel.register_error_handler([on_error])
     serving = asyncio.create_task(channel.serve())
     await _settle()
     assert socket.delivered < 10
@@ -179,7 +189,23 @@ async def test_reading_goes_on_up_to_the_limit_while_a_reply_is_missing(
         await asyncio.wait_for(serving, 3)
     assert 40 < socket.delivered < 60
     assert (channel.close_code, channel.close_reason) == (1008, "too many requests are waiting")
+    assert [str(error) for error in errors] == ["too many requests are waiting"]
     assert len(caplog.records) == 1
+
+
+async def test_error_callback_chooses_the_refusal_of_a_full_backlog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rpc_channel, "MAX_BACKLOG_BYTES", 50_000)
+
+    async def on_error(_channel: RpcChannel, error: Exception) -> None:
+        raise RpcRefusedError("slow down", 1013) from error
+
+    channel = RpcChannel(Worker(), ScriptedSocket(count=1000, size=10_000))
+    channel.register_error_handler([on_error])
+    with pytest.raises(RpcRefusedError, match="slow down"):
+        await asyncio.wait_for(channel.serve(), 3)
+    assert (channel.close_code, channel.close_reason) == (1013, "slow down")
 
 
 async def test_backlog_of_quick_requests_leaves_time_for_other_tasks() -> None:

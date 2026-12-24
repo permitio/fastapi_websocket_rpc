@@ -392,7 +392,11 @@ class RpcChannel:
             if message.response is not None:
                 await self.on_response(message.response)
             if message.request is not None:
-                self._backlog.put(message.request, self.socket.received_size)
+                try:
+                    self._backlog.put(message.request, self.socket.received_size)
+                except RpcRefusedError as refusal:
+                    await self._stop_reading(refusal)
+                    raise
             while self._backlog.is_full() and not self.requests and not self._is_over():
                 await self._backlog.wait_for_change()
 
@@ -458,10 +462,13 @@ class RpcChannel:
             await self._refuse_malformed(error)
 
     async def _refuse_malformed(self, error: ValueError) -> NoReturn:
+        await self._stop_reading(error)
+        raise RpcRefusedError("a message is not an RPC message") from error
+
+    async def _stop_reading(self, error: Exception) -> None:
         # No reply can arrive any more, so a callback must not wait for one.
         self._stopped_reading = True
         await self._notify_error(error)
-        raise RpcRefusedError("a message is not an RPC message") from error
 
     async def _dispatch(self, message: RpcRequest) -> None:
         try:
