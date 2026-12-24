@@ -137,9 +137,11 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self._threads: ThreadPoolExecutor
         self._released = False
 
-    async def _in_thread(self, function: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+    def _in_thread(
+        self, function: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+    ) -> asyncio.Future[T]:
         call = partial(function, *args, **kwargs)
-        return await asyncio.get_running_loop().run_in_executor(self._threads, call)
+        return asyncio.get_running_loop().run_in_executor(self._threads, call)
 
     def _release(self) -> None:
         """Let the threads end. Only the event loop starts calls, so none can come too late."""
@@ -305,11 +307,13 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
             return
         if self._close is not None:
             self._report_close()
-            self._release()
+            # Otherwise another task is closing, and still needs the threads.
+            if self._ended.is_set():
+                self._release()
             return
         self._close_known = True
         self._close = Close(code, reason)
-        sending = asyncio.create_task(self._in_thread(self._send_close, connection, self._close))
+        sending = self._in_thread(self._send_close, connection, self._close)
         try:
             with suppress(TimeoutError):
                 async with asyncio.timeout(CLOSE_TIMEOUT):

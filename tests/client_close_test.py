@@ -119,6 +119,24 @@ async def test_local_close_sends_its_code_and_logs_nothing(
     assert rpc_messages(caplog) == []
 
 
+@both_handlers
+async def test_concurrent_closes_send_one_close_frame(handler: Handler) -> None:
+    seen = asyncio.get_running_loop().create_future()
+
+    async def wait(ws: ServerConnection) -> None:
+        await ws.wait_closed()
+        seen.set_result(ws.close_code)
+
+    transport = handler()
+    async with peer(wait) as uri, asyncio.timeout(1):
+        await transport.connect(uri)
+        reading = asyncio.create_task(transport.recv())
+        await asyncio.sleep(0.05)
+        await asyncio.gather(transport.close(4000), transport.close(4001))
+        assert await reading is None
+        assert await seen == 4000
+
+
 @pytest.mark.parametrize("max_size", [100, (None, 100), (1000, 100)])
 async def test_message_over_max_size_is_logged_with_the_limit(
     caplog: pytest.LogCaptureFixture, max_size: int | tuple[int | None, int]
