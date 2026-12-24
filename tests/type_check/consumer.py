@@ -52,6 +52,8 @@ class CompactSocket(JsonSerializingWebSocket):
 async def on_connect(channel: RpcChannel) -> None:
     if "user" not in channel.context:
         await channel.close(1008, "no user")
+        return
+    await channel.other.greet(name=channel.context["user"].name)
 
 
 async def on_disconnect(channel: RpcChannel) -> None:

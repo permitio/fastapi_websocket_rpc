@@ -248,7 +248,7 @@ class RpcChannel:
         channel_id: str | None = None,
         default_response_timeout: float | None = None,
         sync_channel_id: bool = False,
-        **kwargs: object,
+        **kwargs: Any,
     ) -> None:
         self.methods: RpcMethodsBase = methods._copy_()
         self.methods._set_channel_(self)
@@ -275,10 +275,10 @@ class RpcChannel:
         self._disconnect_task: asyncio.Task[None] | None = None
         self.close_code: int | None = None
         self.close_reason: str | None = None
-        self._context = kwargs
+        self._context: dict[str, Any] = kwargs
 
     @property
-    def context(self) -> dict[str, object]:
+    def context(self) -> dict[str, Any]:
         """Access connection-specific values provided by the endpoint."""
         return self._context
 
