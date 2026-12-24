@@ -103,6 +103,12 @@ def _check_uri(uri: str) -> None:
         raise InvalidURI(uri, "it needs the scheme ws or wss, and a host")
 
 
+def _mark_as_reported(reader: asyncio.Task[None]) -> None:
+    """Keep asyncio from logging the error, with its text, that the channel has logged."""
+    if not reader.cancelled():
+        reader.exception()
+
+
 def _wake_reader(connection: websocket.WebSocket) -> None:
     """End the reads of other threads, which closing the descriptor does not."""
     if (sock := connection.sock) is not None:
@@ -502,6 +508,7 @@ class WebSocketRpcClient:
         self.ws = ws
         self._channel = channel
         self._read_task = asyncio.create_task(self.reader())
+        self._read_task.add_done_callback(_mark_as_reported)
         try:
             await self._set_up(channel)
         except asyncio.CancelledError:

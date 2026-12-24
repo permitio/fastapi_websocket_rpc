@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 from inspect import getsourcelines
 from typing import TYPE_CHECKING, cast
@@ -17,6 +18,7 @@ from fastapi_websocket_rpc import (
     RpcException,
     RpcMethodsBase,
     RpcRefusedError,
+    RpcUtilityMethods,
     WebSocketRpcClient,
     WebsocketRPCEndpoint,
     WebSocketsClientHandler,
@@ -413,3 +415,23 @@ async def test_error_of_a_connection_attempt_has_the_close_code(run_server: Serv
     async with run_server(app) as uri:
         with pytest.raises(RpcChannelClosedException, match=r"\(code 1013\)"):
             await WebSocketRpcClient(uri, retry_config=False).__aenter__()
+
+
+async def test_failure_of_the_reader_is_reported_once(
+    run_server: Server, caplog: pytest.LogCaptureFixture
+) -> None:
+    app = FastAPI()
+    WebsocketRPCEndpoint(RpcUtilityMethods()).register_route(app)
+    async with run_server(app) as uri:
+        client = WebSocketRpcClient(uri, Methods(), retry_config=False)
+        await client.__aenter__()
+        [reader] = [task for task in asyncio.all_tasks() if ".reader" in str(task.get_coro())]
+        await client.channel.async_call("call_me_back", {"method_name": "fail"})
+        await asyncio.wait([reader], timeout=3)
+        assert reader.done()
+        del client, reader
+        gc.collect()
+        await asyncio.sleep(0)
+    assert len(_warnings(caplog)) == 1
+    assert "never retrieved" not in caplog.text
+    assert PRIVATE not in caplog.text
