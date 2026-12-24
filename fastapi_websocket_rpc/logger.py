@@ -20,6 +20,10 @@ class LoggingModes(Enum):
     LOGURU = 3
 
 
+# The other modes leave the logger to the application.
+CONFIGURING_MODES = {LoggingModes.NO_LOGS, LoggingModes.UVICORN}
+
+
 class LoggingConfig:
     """Configure RPC logging without disabling unrelated application loggers."""
 
@@ -39,8 +43,14 @@ class LoggingConfig:
     def set_mode(
         self, mode: LoggingModes = LoggingModes.UVICORN, level: int = logging.INFO
     ) -> None:
-        """Set output for the RPC namespace, optionally reusing Uvicorn's handlers."""
-        self._mode = mode
+        """Set output for the RPC namespace, optionally reusing Uvicorn's handlers.
+
+        SIMPLE and LOGURU only undo an earlier UVICORN or NO_LOGS. Otherwise they keep the
+        handlers, level and propagation that the application gave the fastapi_ws_rpc logger.
+        """
+        previous, self._mode = self._mode, mode
+        if CONFIGURING_MODES.isdisjoint({previous, mode}):
+            return
         namespace = logging.getLogger("fastapi_ws_rpc")
         namespace.handlers.clear()
         namespace.setLevel(level if mode == LoggingModes.UVICORN else logging.NOTSET)

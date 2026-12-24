@@ -16,12 +16,33 @@ from fastapi_websocket_rpc import (
     WebsocketRPCEndpoint,
     WebSocketsClientHandler,
 )
-from fastapi_websocket_rpc.logger import LoggingModes, get_logger, logging_config
+from fastapi_websocket_rpc.logger import (
+    ENV_VAR,
+    LoggingConfig,
+    LoggingModes,
+    get_logger,
+    logging_config,
+)
 from fastapi_websocket_rpc.utils import gen_uid
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     from fastapi_websocket_rpc import RpcChannel
     from tests.conftest import Server
+
+
+@pytest.fixture
+def namespace(monkeypatch: pytest.MonkeyPatch) -> Generator[logging.Logger]:
+    """Give the logger of the package as in a new process, where no mode was selected yet."""
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    monkeypatch.setattr("fastapi_websocket_rpc.logger.logging_config", LoggingConfig())
+    logger = logging.getLogger("fastapi_ws_rpc")
+    handlers, level, propagate = logger.handlers, logger.level, logger.propagate
+    logger.handlers = []
+    yield logger
+    logger.handlers, logger.propagate = handlers, propagate
+    logger.setLevel(level)
 
 
 @pytest.mark.parametrize("handler", [WebSocketsClientHandler, ProxyEnabledWebSocketClientHandler])
@@ -87,3 +108,31 @@ def test_disabling_rpc_logs_preserves_other_loggers(caplog: pytest.LogCaptureFix
         logging_config.set_mode(previous)
     assert "visible" in caplog.text
     assert "hidden" not in caplog.text
+
+
+@pytest.mark.parametrize("mode", [None, LoggingModes.SIMPLE, LoggingModes.LOGURU])
+def test_mode_without_configuration_keeps_the_configuration_of_the_application(
+    namespace: logging.Logger, mode: LoggingModes | None
+) -> None:
+    handler = logging.NullHandler()
+    namespace.addHandler(handler)
+    namespace.setLevel(logging.ERROR)
+    namespace.propagate = False
+    if mode is not None:
+        LoggingConfig().set_mode(mode)
+    get_logger("test")
+    assert namespace.handlers == [handler]
+    assert namespace.level == logging.ERROR
+    assert not namespace.propagate
+
+
+@pytest.mark.parametrize("mode", [LoggingModes.UVICORN, LoggingModes.NO_LOGS])
+def test_simple_mode_undoes_the_mode_before(
+    namespace: logging.Logger, caplog: pytest.LogCaptureFixture, mode: LoggingModes
+) -> None:
+    config = LoggingConfig()
+    config.set_mode(mode, logging.ERROR)
+    config.set_mode(LoggingModes.SIMPLE)
+    logging.getLogger("fastapi_ws_rpc.test").warning("visible")
+    assert namespace.handlers == []
+    assert caplog.messages == ["visible"]
