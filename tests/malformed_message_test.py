@@ -14,6 +14,7 @@ from websockets.exceptions import ConnectionClosed
 
 from fastapi_websocket_rpc import (
     RpcChannelClosedException,
+    RpcMethodsBase,
     RpcRefusedError,
     RpcUtilityMethods,
     WebSocketRpcClient,
@@ -64,6 +65,20 @@ async def test_server_refuses_a_malformed_message(
         assert (peer.close_code, peer.close_reason) == REFUSAL
     assert [isinstance(error, ValueError) for error in errors] == [True]
     assert _warnings(caplog) == ["RPC connection refused (1008): 'a message is not an RPC message'"]
+
+
+async def test_values_of_a_peer_are_not_interpreted(run_server: Server) -> None:
+    class Echo(RpcMethodsBase):
+        async def echo(self, value: object) -> object:
+            return value
+
+    app = FastAPI()
+    WebsocketRPCEndpoint(Echo()).register_route(app)
+    many_hosts = "s" * 40_000 + "://" + ",".join(["h"] * 20_000)
+    async with run_server(app) as uri, WebSocketRpcClient(uri, RpcMethodsBase()) as client:
+        async with asyncio.timeout(1):
+            for value in ["1e3000000", many_hosts, {"call_id": 1, "result": "x"}]:
+                assert (await client.other.echo(value=value)).result == value
 
 
 async def test_flood_of_malformed_messages_gives_one_log_line(
