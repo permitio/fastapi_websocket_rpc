@@ -127,6 +127,8 @@ class WebsocketRPCEndpoint:
         rpc_channel_get_remote_id: Ask each client for its channel ID, for
             RpcChannel.get_other_channel_id.
         on_error: Callbacks for the error of a failed message, which they also take.
+        default_response_timeout: Seconds a call to a client waits for its reply, None for
+            no limit.
     """
 
     def __init__(
@@ -142,6 +144,7 @@ class WebsocketRPCEndpoint:
         ] = JsonSerializingWebSocket,
         rpc_channel_get_remote_id: bool = False,
         on_error: Iterable[OnErrorCallback] | None = None,
+        default_response_timeout: float | None = None,
     ) -> None:
         self.manager: ConnectionManager = manager if manager is not None else ConnectionManager()
         self.methods: RpcMethodsBase = methods if methods is not None else RpcMethodsBase()
@@ -151,6 +154,7 @@ class WebsocketRPCEndpoint:
         self._frame_type = frame_type
         self._serializing_socket_cls = serializing_socket_cls
         self._rpc_channel_get_remote_id = rpc_channel_get_remote_id
+        self._default_response_timeout = default_response_timeout
 
     def register_connect_handler(self, callbacks: Iterable[OnConnectCallback]) -> None:
         """Add callbacks that run with the channel of every new connection.
@@ -178,8 +182,8 @@ class WebsocketRPCEndpoint:
         Args:
             websocket: FastAPI WebSocket to accept.
             client_id: Optional client identifier for the context of the channel.
-            **kwargs: Options of RpcChannel, such as default_response_timeout. Any other
-                name is a value for its context.
+            **kwargs: channel_id and default_response_timeout are options of RpcChannel.
+                Any other name is a value for its context.
         """
         try:
             await self.manager.connect(websocket)
@@ -191,6 +195,7 @@ class WebsocketRPCEndpoint:
         try:
             if client_id is not None:
                 kwargs["client_id"] = client_id
+            kwargs.setdefault("default_response_timeout", self._default_response_timeout)
             channel = RpcChannel(
                 self.methods,
                 self._serializing_socket_cls(transport),

@@ -3,9 +3,12 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from fastapi import FastAPI
+import pytest
+from fastapi import FastAPI, WebSocket
 
 from fastapi_websocket_rpc import (
+    NoResponse,
+    RpcMethodsBase,
     RpcUtilityMethods,
     WebSocketRpcClient,
     WebsocketRPCEndpoint,
@@ -51,3 +54,36 @@ async def test_server_can_await_peer_id_on_connect(run_server: Server) -> None:
     )
     async with run_server(app) as uri, WebSocketRpcClient(uri, retry_config=False) as client:
         assert await asyncio.wait_for(peer_id, 3) == client.channel.id
+
+
+@pytest.mark.parametrize("route", ["registered", "main_loop"])
+async def test_endpoint_limits_the_wait_of_a_server_method(run_server: Server, route: str) -> None:
+    class SilentClient(RpcMethodsBase):
+        async def never_answer(self) -> type[NoResponse]:
+            return NoResponse
+
+    class ServerMethods(RpcMethodsBase):
+        async def ask_the_client(self) -> str:
+            try:
+                await self.channel.other.never_answer()
+            except TimeoutError:
+                return "gave up"
+            return "answered"
+
+    app = FastAPI()
+    if route == "registered":
+        WebsocketRPCEndpoint(ServerMethods(), default_response_timeout=0.05).register_route(app)
+    else:
+        endpoint = WebsocketRPCEndpoint(ServerMethods(), default_response_timeout=60)
+
+        @app.websocket("/ws")
+        async def serve(websocket: WebSocket) -> None:
+            await endpoint.main_loop(websocket, default_response_timeout=0.05)
+
+    async with (
+        run_server(app) as uri,
+        WebSocketRpcClient(
+            uri, SilentClient(), retry_config=False, default_response_timeout=3
+        ) as client,
+    ):
+        assert (await client.other.ask_the_client()).result == "gave up"

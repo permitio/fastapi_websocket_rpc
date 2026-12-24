@@ -75,6 +75,8 @@ sends the same headers and cookies to every target.
 - `client.call(name, args)` without `timeout` uses `default_response_timeout`, like
   `client.other` and `RpcChannel.call`. In 0.1.29 it waited without a limit. Pass
   `timeout=None` for a call that may take longer.
+- `WebsocketRPCEndpoint` accepts `default_response_timeout` for the calls of the server to its
+  clients. The same keyword of `main_loop` still overrides it.
 - An attempt to connect fails with `TimeoutError` when the server answers none of the first
   pings. In 0.1.29 the client went on as if connected.
 - `RpcChannelClosedException` is an `RpcException`, so `except RpcException` catches it too.

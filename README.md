@@ -112,7 +112,8 @@ The [bidirectional examples][examples] show how to use
 - **Deadlines** — Set `default_response_timeout` in seconds or call
   `await client.call("greet", {"name": "Ada"}, timeout=5)`. Without a reply in
   time the call raises `TimeoutError`. A timeout only stops the local wait. Check whether a
-  remote operation completed before retrying it.
+  remote operation completed before retrying it. `WebsocketRPCEndpoint` takes the same
+  option for the calls of the server to its clients.
 - **Errors** — An error of a method, other than a Pydantic `ValidationError`, closes the
   connection. The waiting caller gets `RpcChannelClosedException`, and the peer sees code 1011
   without the text of the error. Raise `RpcRefusedError(reason)` to close with 1008 and a
