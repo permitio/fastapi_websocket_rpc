@@ -132,9 +132,9 @@ The [bidirectional examples][examples] show how to use
   `additional_headers` and `proxy` as connection options. For the alternative transport,
   install `uv add 'fastapi-websocket-rpc[websocket-client]'` and pass
   `websocket_client_handler_cls=ProxyEnabledWebSocketClientHandler` to the client.
-  Both give the server 10 seconds to complete the opening handshake. Change that with
-  `open_timeout` for `websockets` and `timeout` for `websocket-client`.
-  Both refuse messages over 1 MiB. Change that with `max_size`, in bytes.
+- **Transport limits** — Both transports give the server 10 seconds to complete the opening
+  handshake. Change that with `open_timeout` for `websockets` and `timeout` for
+  `websocket-client`. Both refuse messages over 1 MiB. Change that with `max_size`, in bytes.
   `websockets` sends a WebSocket ping every 20 seconds and ends the connection if no answer
   arrives in 20 more. `websocket-client` does so only if you set `ping_interval`. Change the
   limits with `ping_interval` and `ping_timeout`.

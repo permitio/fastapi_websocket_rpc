@@ -13,6 +13,10 @@ Read [MIGRATION.md](MIGRATION.md) before you update. Peers that run 0.1.x keep w
   sides run 1.0. A peer that runs 0.1.x still gets the text.
 - A method can call its caller back and wait for the reply. Requests run one at a time, in
   order, and a burst of them keeps the connection open.
+- An error of a method closes the connection, so the caller no longer waits for a reply that
+  never comes. A Pydantic `ValidationError` still leaves it open.
+- A call that gets no reply in time raises `TimeoutError`, not `RpcChannelClosedException`.
+  `client.call` uses `default_response_timeout`.
 - `RpcRefusedError` closes a connection with a code and a reason that the peer sees.
   Channels and transports have `close(code, reason)`, `close_code` and `close_reason`.
 - A message that is no RPC message closes the connection with code 1008.
@@ -23,6 +27,9 @@ Read [MIGRATION.md](MIGRATION.md) before you update. Peers that run 0.1.x keep w
   `register_connect_handler`, `register_disconnect_handler` and `register_error_handler`.
 - The `websocket-client` transport can call an endpoint that accepts binary frames, with
   `frame_type=WebSocketFrameType.Binary`.
+- The `websocket-client` transport refuses messages over 1 MiB unless you raise `max_size`,
+  and limits the opening handshake to 10 seconds.
+- Removed the helpers in `utils` that are not about RPC. `gen_uid` stays.
 - The package ships type information.
 
 ## [0.1.29][v29] (2025-05-14)
