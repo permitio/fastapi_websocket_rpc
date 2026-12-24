@@ -163,6 +163,11 @@ def _cut_reason(reason: str) -> str:
     return encoded.decode(errors="ignore")
 
 
+def _is_cancelled() -> bool:
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
+
+
 async def _run_application_code(
     function: Callable[..., Awaitable[object]], *args: object, **kwargs: object
 ) -> None:
@@ -174,8 +179,7 @@ async def _run_application_code(
     try:
         await function(*args, **kwargs)
     except asyncio.CancelledError as error:
-        task = asyncio.current_task()
-        if task is None or task.cancelling():
+        if _is_cancelled():
             raise
         raise RpcException("A method or callback ended as cancelled.") from error
     except ExceptionGroup as group:
@@ -446,7 +450,8 @@ class RpcChannel:
         try:
             if connect:
                 await self.on_connect()
-            while True:
+            # A method or callback may have ignored that the connection ended.
+            while not _is_cancelled():
                 await self._dispatch(await self._backlog.get())
                 # Quick requests may never suspend. Let the reader and other tasks run.
                 await asyncio.sleep(0)

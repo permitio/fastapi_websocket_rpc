@@ -31,6 +31,7 @@ from fastapi_websocket_rpc.rpc_channel import (
     RpcChannel,
     RpcChannelClosedException,
     Timeout,
+    _is_cancelled,
 )
 from fastapi_websocket_rpc.rpc_methods import PING_RESPONSE, RpcMethodsBase
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket, SimpleWebSocket
@@ -344,11 +345,6 @@ class WebSocketsClientHandler(SimpleWebSocket["Frame", "Frame"]):
 def isNotForbbiden(value: BaseException) -> bool:
     """Retry connection failures except HTTP 401 and 403 responses."""
     return _status_code(value) not in {401, 403}
-
-
-def _is_cancelled() -> bool:
-    task = asyncio.current_task()
-    return task is not None and task.cancelling() > 0
 
 
 class WebSocketRpcClient:
