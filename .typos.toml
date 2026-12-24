@@ -1,2 +1,6 @@
 [files]
 extend-exclude = ["uv.lock", "pnpm-lock.yaml"]
+
+[default.extend-identifiers]
+# An option of Pydantic.
+ser_json_inf_nan = "ser_json_inf_nan"
