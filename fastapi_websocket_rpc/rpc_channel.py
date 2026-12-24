@@ -215,6 +215,7 @@ class _ReturnType:
 
     def __init__(self, method: Callable[..., object]) -> None:
         self.annotation = _return_annotation(method)
+        self.warned_about_text = False
         self.hint: Any = self.annotation
         if self.annotation is Signature.empty:
             self.hint = str
@@ -253,6 +254,27 @@ def _return_type_of(method: Callable[..., object]) -> _ReturnType:
     if known is None:
         known = _return_types[function] = _ReturnType(method)
     return known
+
+
+def _unannotated_result(
+    request: RpcRequest, result: object, declared: _ReturnType
+) -> tuple[object, str]:
+    """Return what the caller gets from a method without a return annotation, and its type."""
+    if request.typed_results:
+        try:
+            return _to_json_value(result), Any.__name__
+        except ValueError:
+            # A lone surrogate is one of the values that JSON cannot carry.
+            return str(result).encode(errors="replace").decode(), str.__name__
+    text = str(result)
+    if type(result) is not str and not declared.warned_about_text:
+        declared.warned_about_text = True
+        get_logger("RPC_CHANNEL").warning(
+            f"RPC method {request.method!r} has no return annotation, and its result was sent as "
+            "text because the peer does not accept values. No version before 1.0 does. Annotate "
+            "the method or upgrade the peer."
+        )
+    return text, str.__name__
 
 
 OnConnectCallback = Callable[["RpcChannel"], Awaitable[object]]
@@ -418,7 +440,6 @@ class RpcChannel:
         self._accepts_requests = False
         self._pong: asyncio.Task[None] | None = None
         self._methods_without_reply: set[str] = set()
-        self._warned_about_text = False
         self._failed_method: str | None = None
         self._send_lock = asyncio.Lock()
         self._waiting_sends: set[asyncio.Timeout] = set()
@@ -866,29 +887,11 @@ class RpcChannel:
             adapter = declared.adapter if result_type is declared.hint else TypeAdapter(result_type)
             validated = adapter.validate_python(result)
         elif declared.annotation is Signature.empty:
-            validated, type_name = self._unannotated_result(message, result)
+            validated, type_name = _unannotated_result(message, result, declared)
         else:
             validated = str(result)
         response = RpcResponse(call_id=message.call_id, result=validated, result_type=type_name)
         await self.send(RpcMessage(response=response))
-
-    def _unannotated_result(self, request: RpcRequest, result: object) -> tuple[object, str]:
-        """Return what the caller gets from a method without a return annotation, and its type."""
-        if request.typed_results:
-            try:
-                return _to_json_value(result), Any.__name__
-            except ValueError:
-                # A lone surrogate is one of the values that JSON cannot carry.
-                return str(result).encode(errors="replace").decode(), str.__name__
-        text = str(result)
-        if type(result) is not str and not self._warned_about_text:
-            self._warned_about_text = True
-            get_logger("RPC_CHANNEL").warning(
-                f"RPC method {request.method!r} has no return annotation, and its result was sent "
-                "as text because the peer runs a version before 1.0. Upgrade the peer or annotate "
-                "the method."
-            )
-        return text, str.__name__
 
     def get_saved_promise(self, call_id: str) -> RpcPromise:
         """Get a pending request by its ID."""

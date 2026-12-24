@@ -101,13 +101,29 @@ def test_binary_frames(pythons: tuple[str, str]) -> None:
 
 
 def test_released_peer_gets_text_without_an_annotation(pythons: tuple[str, str]) -> None:
-    replies = [["3", "str"], ["None", "str"], ["name='a'", "str"], ["None", "str"]]
+    replies = {
+        "unannotated": ["3", "str"],
+        "unannotated_none": ["None", "str"],
+        "unannotated_model": ["name='a'", "str"],
+        "unannotated_text": ["None", "str"],
+        "unannotated_nested": ["{'items': [Item(name='a')], 'total': None}", "str"],
+        "unannotated_nan": ["[nan]", "str"],
+        "unannotated_object": ["opaque", "str"],
+    }
     assert exchange(pythons, "unannotated") == [replies, replies]
 
 
 @pytest.mark.parametrize("frames", ["text", "binary"])
 def test_new_peers_exchange_values_without_an_annotation(frames: str) -> None:
-    replies = [[3, "Any"], [None, "Any"], [{"name": "a"}, "Any"], ["None", "Any"]]
+    replies = {
+        "unannotated": [3, "Any"],
+        "unannotated_none": [None, "Any"],
+        "unannotated_model": [{"name": "a"}, "Any"],
+        "unannotated_text": ["None", "Any"],
+        "unannotated_nested": [{"items": [{"name": "a"}], "total": None}, "Any"],
+        "unannotated_nan": ["[nan]", "str"],
+        "unannotated_object": ["opaque", "str"],
+    }
     with running_server(sys.executable, "--frames", frames) as (uri, _):
         end = run_client(sys.executable, "unannotated", uri, "--frames", frames)
     assert end == [replies, replies]

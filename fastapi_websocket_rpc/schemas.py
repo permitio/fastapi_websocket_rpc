@@ -18,7 +18,8 @@ class RpcRequest(BaseModel):
     method: str
     arguments: dict[str, Any] | None = Field(default_factory=dict)
     call_id: UUID | None = None
-    typed_results: bool = False
+    # A request that does not set it keeps the bytes of released versions.
+    typed_results: bool = Field(default=False, exclude_if=lambda accepted: not accepted)
 
 
 class RpcResponse(BaseModel, Generic[ResponseT]):

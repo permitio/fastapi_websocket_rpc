@@ -38,20 +38,30 @@ change in your code, and it ends with what is new.
 ### Methods without a return annotation
 
 Such a method now sends its value if both sides run 1.0. In 0.1.29 it sent `str(value)`, and
-it still does if the other side runs 0.1.x.
+it still does if the other side runs 0.1.x. The change starts by itself as soon as both sides
+are updated.
 
-- Change callers that expect the text. Compare with `None` instead of `"None"` and with `3`
-  instead of `"3"`, and use `result["name"]` instead of parsing the text of a model.
+**Before you update**, check what these methods return:
+
+- The value of a model or dataclass contains every field, also one with `repr=False` that the
+  text left out. Annotate the method with `-> str` to keep the text, or return only what the
+  peer may see.
+- `Field(exclude=True)` leaves a field of a Pydantic model or Pydantic dataclass out of the
+  value. It has no effect in a standard dataclass. `SecretStr`, `SecretBytes` and private
+  attributes of a model stay hidden.
+
+Then change the callers:
+
+- Compare with `None` instead of `"None"` and with `3` instead of `"3"`, and use
+  `result["name"]` instead of parsing the text of a model.
 - While some peers run 0.1.x, a caller can see both forms. The `result_type` is `"Any"` for a
-  value and `"str"` for text.
-- Annotate the method with `-> str` to keep the text for every caller, or with its real type to
-  send the value to every caller.
-- Check what such methods return before you update both sides. JSON contains every field of a
-  model or dataclass, also one with `repr=False` that the text left out. Exclude a field of a
-  Pydantic model or Pydantic dataclass with `Field(exclude=True)`. This has no effect in a
-  standard dataclass, so return only the fields that the caller may see.
-- The side that runs the method logs one warning per connection when it sends text to an older
+  value and `"str"` for text. Annotate the method with its real type to send the value to every
+  caller.
+- The side that runs the method logs one warning per method when it sends text to an older
   peer. A caller gets no warning, because 0.1.x sends the same reply for `-> str`.
+
+Every request now contains the field `"typed_results": true`, which 0.1.x ignores. If your own
+peer reads the raw frames, or replaces `RpcRequest` or `RpcMessage`, let it accept that field.
 
 ### Options of the client and the endpoint
 
@@ -67,7 +77,8 @@ it still does if the other side runs 0.1.x.
 
 ### The `websocket-client` transport
 
-This is about clients with `ProxyEnabledWebSocketClientHandler`.
+This is about clients with `ProxyEnabledWebSocketClientHandler`. Update them before the servers:
+in 0.1.x they do not notice when the server closes the connection.
 
 - It refuses messages over 1 MiB, like the default transport. In 0.1.29 it had no limit. If
   your server sends bigger messages, pass a higher `max_size` in bytes to `WebSocketRpcClient`,

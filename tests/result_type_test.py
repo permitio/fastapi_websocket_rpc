@@ -1,3 +1,4 @@
+import asyncio
 import gc
 import sys
 from inspect import getmembers, iscoroutinefunction
@@ -7,10 +8,16 @@ from uuid import UUID
 from weakref import ref
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, SecretBytes, SecretStr, ValidationError
 from typing_extensions import override
 
-from fastapi_websocket_rpc import RpcChannel, RpcMethodsBase, RpcUtilityMethods
+from fastapi_websocket_rpc import (
+    RpcChannel,
+    RpcMessage,
+    RpcMethodsBase,
+    RpcRequest,
+    RpcUtilityMethods,
+)
 from tests.channel_test import Socket
 from tests.wire_peer import Item, NewlyAnsweredMethods, ResultMethods
 
@@ -28,6 +35,11 @@ RELEASED_REPLIES = {
     "unannotated_none": '"result":"None","result_type":"str"',
     "unannotated_model": '"result":"name=\'a\'","result_type":"str"',
     "unannotated_text": '"result":"None","result_type":"str"',
+    "unannotated_nested": (
+        '"result":"{\'items\': [Item(name=\'a\')], \'total\': None}","result_type":"str"'
+    ),
+    "unannotated_nan": '"result":"[nan]","result_type":"str"',
+    "unannotated_object": '"result":"opaque","result_type":"str"',
     "text": '"result":"a","result_type":"str"',
     "text_from_int": '"result":"3","result_type":"str"',
     "flag": '"result":true,"result_type":"bool"',
@@ -148,25 +160,76 @@ async def test_call_accepts_values() -> None:
     assert request == f'{{"request":{{{content}}},"response":null}}'
 
 
-async def test_one_warning_says_that_an_old_peer_gets_text(
+async def test_warns_once_for_each_method_that_sends_text_to_an_old_peer(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    async def warnings(methods: RpcMethodsBase, *names: str, **mark: object) -> list[str]:
-        caplog.clear()
-        channel = RpcChannel(methods, Socket())
-        for name in names:
-            await channel.on_message({"request": {"method": name, "call_id": "1", **mark}})
-        return [record.getMessage() for record in caplog.records]
+    class Methods(RpcMethodsBase):
+        async def model(self):  # noqa: ANN202 - the missing annotation is the case.
+            return Item(name="secret")
 
-    old_peer = ("text", "unannotated_text", "unannotated_model", "unannotated_none")
-    [warning] = await warnings(ResultMethods(), *old_peer)
-    assert "'unannotated_model'" in warning
-    assert "before 1.0" in warning
-    assert "name='a'" not in warning
-    assert len(await warnings(ResultMethods(), "unannotated")) == 1
-    assert await warnings(ResultMethods(), "text", "unannotated_text") == []
-    assert await warnings(ResultMethods(), "unannotated_none", typed_results=True) == []
-    assert await warnings(Unannotated(Shy()), "value", typed_results=True) == []
+        async def nothing(self):  # noqa: ANN202 - the missing annotation is the case.
+            return None
+
+        async def text(self):  # noqa: ANN202 - the missing annotation is the case.
+            return "secret"
+
+        async def annotated(self) -> int:
+            return 3
+
+    await sent_frames(Methods(), "model", typed_results=True)
+    await sent_frames(Methods(), "text")
+    await sent_frames(Methods(), "annotated")
+    assert caplog.records == []
+    for _ in range(2):
+        await sent_frames(Methods(), "model")
+        await sent_frames(Methods(), "nothing")
+    warnings = [record.getMessage() for record in caplog.records]
+    assert [warning.split("'")[1] for warning in warnings] == ["model", "nothing"]
+    assert "before 1.0" in warnings[0]
+    assert "secret" not in warnings[0]
+
+
+class Account(BaseModel):
+    name: str = "a"
+    password: SecretStr = SecretStr("secret")
+    key: SecretBytes = SecretBytes(b"secret")
+    note: str = Field("secret", exclude=True)
+    _cache: str = PrivateAttr("secret")
+
+
+async def test_hidden_fields_stay_hidden_in_a_value() -> None:
+    account = '{"name":"a","password":"**********","key":"**********"}'
+    values = {"account": Account(), "more": [Account()], "alone": SecretStr("secret")}
+    assert await sent_frames(Unannotated(values), "value", typed_results=True) == frames(
+        f'"result":{{"account":{account},"more":[{account}],"alone":"**********"}},'
+        '"result_type":"Any"'
+    )
+
+
+async def test_model_decides_how_its_fields_are_sent() -> None:
+    class Reading(BaseModel):
+        celsius: float = nan
+
+    assert await sent_frames(Unannotated(Reading()), "value", typed_results=True) == frames(
+        '"result":{"celsius":null},"result_type":"Any"'
+    )
+
+
+async def test_synchronous_method_can_return_an_awaitable() -> None:
+    class Methods(RpcMethodsBase):
+        def value(self):  # noqa: ANN202 - the missing annotation is the case.
+            return asyncio.sleep(0, result=[1])
+
+    assert await sent_frames(Methods(), "value", typed_results=True) == frames(
+        '"result":[1],"result_type":"Any"'
+    )
+    assert await sent_frames(Methods(), "value") == frames('"result":"[1]","result_type":"str"')
+
+
+def test_request_without_the_mark_has_the_released_bytes() -> None:
+    message = RpcMessage(request=RpcRequest(method="value", call_id="1"))
+    released = '{"request":{"method":"value","arguments":{},"call_id":"1"},"response":null}'
+    assert message.model_dump_json() == released
 
 
 async def test_result_that_contradicts_its_annotation_gets_no_reply() -> None:

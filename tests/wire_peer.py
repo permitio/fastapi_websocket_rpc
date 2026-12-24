@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import socket
+from math import nan
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 import uvicorn
@@ -49,6 +50,12 @@ class SpecialItem(Item):
     size: int = 5
 
 
+class Opaque:
+    @override
+    def __str__(self) -> str:
+        return "opaque"
+
+
 class ResultMethods(RpcMethodsBase):
     """Return values under each kind of return annotation.
 
@@ -66,6 +73,15 @@ class ResultMethods(RpcMethodsBase):
 
     async def unannotated_text(self):  # noqa: ANN201 - the missing annotation is the case.
         return "None"
+
+    async def unannotated_nested(self):  # noqa: ANN201 - the missing annotation is the case.
+        return {"items": [Item(name="a")], "total": None}
+
+    async def unannotated_nan(self):  # noqa: ANN201 - the missing annotation is the case.
+        return [nan]
+
+    async def unannotated_object(self):  # noqa: ANN201 - the missing annotation is the case.
+        return Opaque()
 
     async def text(self) -> str:
         return "a"
@@ -235,10 +251,10 @@ async def burst(channel: "RpcChannel", count: int) -> list[int]:
     return [(await channel.wait_for_response(promise)).result for promise in promises]
 
 
-async def unannotated_replies(channel: "RpcChannel") -> list[object]:
-    names = ("unannotated", "unannotated_none", "unannotated_model", "unannotated_text")
-    replies = [await channel.call(name) for name in names]
-    return [[reply.result, reply.result_type] for reply in replies]
+async def unannotated_replies(channel: "RpcChannel") -> dict[str, object]:
+    names = [name for name in vars(ResultMethods) if name.startswith("unannotated")]
+    replies = {name: await channel.call(name) for name in names}
+    return {name: [reply.result, reply.result_type] for name, reply in replies.items()}
 
 
 async def eventually(client: WebSocketRpcClient, method: str) -> Any:  # noqa: ANN401
