@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from contextvars import ContextVar
 from functools import partial
 from inspect import isawaitable
 from socket import SHUT_RDWR
@@ -56,6 +57,9 @@ OPEN_TIMEOUT = 10
 CLOSE_TIMEOUT = 3
 SEND_CLOSE_TIMEOUT = 0.2
 NORMAL_CLOSE_CODES = {CloseCode.NORMAL_CLOSURE, CloseCode.GOING_AWAY, CloseCode.NO_STATUS_RCVD}
+
+# The reader task that runs the current method or callback.
+_reading: ContextVar[asyncio.Task[Any] | None] = ContextVar("_reading", default=None)
 
 
 def _status_code(error: BaseException) -> int | None:
@@ -643,12 +647,11 @@ class WebSocketRpcClient:
             tasks = [
                 task
                 for task in (self._read_task, self._keep_alive_task)
-                if task is not None and task is not asyncio.current_task()
+                # The reader waits for a method or callback that it runs, not the reverse.
+                if task is not None and task not in {asyncio.current_task(), _reading.get()}
             ]
             self.cancel_tasks()
-            # The reader may run the caller, and waits for it. A cancelled gather would go on
-            # waiting for the reader, a cancelled wait ends.
-            await asyncio.wait({asyncio.gather(*tasks, return_exceptions=True)})
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def cancel_tasks(self) -> None:
         """Stop keep-alive and reader tasks."""
@@ -663,6 +666,7 @@ class WebSocketRpcClient:
 
     async def reader(self) -> None:
         """Read and dispatch RPC calls until the peer disconnects."""
+        _reading.set(asyncio.current_task())
         try:
             await self.channel.serve()
         finally:

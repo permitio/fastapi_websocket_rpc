@@ -535,7 +535,10 @@ async def test_disconnect_callback_can_close_the_client(handler: Handler, closed
 
 @both_handlers
 @pytest.mark.parametrize("caller", ["method", "error callback"])
-async def test_closing_the_client_from_its_reader_ends(handler: Handler, caller: str) -> None:
+@pytest.mark.parametrize("pause", [None, 0, 0.01])
+async def test_closing_the_client_from_its_reader_ends(
+    handler: Handler, caller: str, pause: float | None
+) -> None:
     connected = asyncio.Event()
     ended = asyncio.Event()
 
@@ -552,6 +555,10 @@ async def test_closing_the_client_from_its_reader_ends(handler: Handler, caller:
     async def on_error(_channel: RpcChannel, _error: Exception) -> None:
         await close_client()
 
+    async def on_disconnect(_channel: RpcChannel) -> None:
+        if pause is not None:
+            await asyncio.sleep(pause)
+
     async def answer(ws: ServerConnection) -> None:
         await answer_ping(ws)
         await connected.wait()
@@ -563,6 +570,7 @@ async def test_closing_the_client_from_its_reader_ends(handler: Handler, caller:
             uri,
             Methods(),
             on_error=[on_error],
+            on_disconnect=[on_disconnect],
             retry_config=False,
             keep_alive=60,
             websocket_client_handler_cls=handler,
