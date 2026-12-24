@@ -435,7 +435,9 @@ class WebSocketRpcClient:
         on_connect: Callbacks for a new connection. One that fails ends the attempt.
         on_disconnect: Callbacks that run once when a connection ended.
         on_error: Callbacks for the error of a failed message, which they also take.
-        keep_alive: Seconds between RPC pings, 0 for none. A failed one closes the connection.
+        keep_alive: Seconds between RPC pings, 0 for none. The connection closes when the
+            server does not answer one within default_response_timeout. It answers after the
+            requests that came before, so allow for the slowest method.
         serializing_socket_cls: Encodes and decodes the messages on top of the transport.
         websocket_client_handler_cls: Transport, WebSocketsClientHandler by default.
         **kwargs: Options for the connect call of the transport's library, such as
