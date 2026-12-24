@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastapi import FastAPI
@@ -12,11 +12,13 @@ from typing_extensions import override
 from websockets.asyncio.client import connect
 
 from fastapi_websocket_rpc import (
+    ProxyEnabledWebSocketClientHandler,
     RpcChannel,
     RpcChannelClosedException,
     RpcMethodsBase,
     WebSocketRpcClient,
     WebsocketRPCEndpoint,
+    WebSocketsClientHandler,
     websocket_rpc_client,
 )
 from fastapi_websocket_rpc.schemas import RpcMessage, RpcRequest
@@ -164,9 +166,15 @@ async def test_keep_alive_waits_for_a_server_that_runs_a_call(handler: Handler) 
         assert (await client.ping()).result == "pong"
 
 
-@both_handlers
-async def test_silent_server_is_found_while_a_call_waits(
-    handler: Handler, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    ("handler", "options"),
+    [
+        (WebSocketsClientHandler, {"close_timeout": 0.1}),
+        (ProxyEnabledWebSocketClientHandler, {}),
+    ],
+)
+async def test_pings_of_the_transport_find_a_silent_server_while_a_call_waits(
+    handler: Handler, options: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
     async with (
         asyncio.timeout(5),
@@ -179,6 +187,7 @@ async def test_silent_server_is_found_while_a_call_waits(
             websocket_client_handler_cls=handler,
             ping_interval=0.2,
             ping_timeout=0.2,
+            **options,
         ) as client,
     ):
         waiting = asyncio.create_task(client.call("work", timeout=None))
@@ -190,34 +199,25 @@ async def test_silent_server_is_found_while_a_call_waits(
 
 
 @both_handlers
-@pytest.mark.parametrize("limit", [0.2, None])
-@pytest.mark.parametrize("another_call_waits", [False, True])
-async def test_server_that_does_not_read_a_call_is_found(
-    monkeypatch: pytest.MonkeyPatch,
-    handler: Handler,
-    limit: float | None,
-    *,
-    another_call_waits: bool,
-) -> None:
-    if limit is None:
-        monkeypatch.setattr(websocket_rpc_client, "KEEP_ALIVE_TIMEOUT", 0.2)
+async def test_server_that_does_not_read_is_found_once_no_call_waits(handler: Handler) -> None:
     async with (
+        asyncio.timeout(10),
         mute_peer(handshake=True) as peer,
         UncheckedClient(
             peer.uri,
             retry_config=False,
             keep_alive=0.05,
-            default_response_timeout=limit,
+            default_response_timeout=0.2,
             websocket_client_handler_cls=handler,
         ) as client,
     ):
-        if another_call_waits:
-            waiting = asyncio.create_task(client.call("work", timeout=None))
-            waiting.add_done_callback(lambda call: call.exception())
-            await asyncio.sleep(0.05)
-        with peer.paused(), pytest.raises(RpcChannelClosedException):
-            async with asyncio.timeout(5):
-                await client.call("work", {"text": "x" * 50_000_000}, timeout=None)
+        with peer.paused():
+            # The released server does not read while a method runs.
+            with pytest.raises(TimeoutError):
+                await client.call("work", {"text": "x" * 50_000_000}, timeout=1.5)
+            assert not client.channel.isClosed()
+            await client.channel.wait_until_closed()
+        assert client.channel.close_code == 1011
 
 
 @both_handlers

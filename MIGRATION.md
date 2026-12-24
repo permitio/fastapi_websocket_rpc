@@ -58,10 +58,12 @@ sends the same headers and cookies to every target.
 - With the `websocket-client` transport, `timeout` limits only the opening handshake, by
   default to 10 seconds. In 0.1.29 there was no default, and the option also ended the
   reader of a connection that was idle for that long.
-- The `websocket-client` transport sends a WebSocket ping every 20 seconds and ends the
-  connection with 1011 when nothing arrives for 20 seconds after it, as `websockets` does. A
-  server that stops reading while a method runs cannot answer. Change the limits with
-  `ping_interval` and `ping_timeout`, or pass `ping_interval=None`. In 0.1.29 there were none.
+- The `websocket-client` transport accepts `ping_interval` and `ping_timeout`, as `websockets`
+  does. It sends no WebSocket pings unless you set `ping_interval`. Set it only if the server
+  answers while a method runs. A server of 0.1.x on uvicorn with `--ws websockets-sansio` or
+  `--ws wsproto` does not once a second message waits. With the `websockets` transport, whose
+  pings are on by default, such a server loses the connection when a method runs longer than
+  about 40 seconds, as with a client of 0.1.29.
 - Each `websocket-client` connection uses up to four threads of its own, not those that
   `asyncio.to_thread` shares.
 - `close()` in another task ends the attempts too. The task that connects gets
@@ -72,9 +74,9 @@ sends the same headers and cookies to every target.
   attempt fails with `RpcChannelClosedException`.
 - A failed keep-alive ping closes the connection with 1011. In 0.1.29 the client only stopped
   to ping. The ping fails after `default_response_timeout`, or after 60 seconds if you do not
-  set it or if the server has not answered any ping yet. A ping without an answer does not
-  count while other calls of the client wait for their replies. One that cannot be sent in
-  that time always counts, because the server stopped reading.
+  set it or if the server has not answered any ping yet. A late ping does not count while
+  other calls of the client wait for their replies or are being sent, so give calls a timeout
+  to find a server that stops during one.
 - Both sides answer a ping while a method runs. In 0.1.29 the ping waited for the requests
   that came before it, and it still does if your methods class overrides `_ping_`.
 - A call on a lost connection raises `RpcChannelClosedException` with both transports, not

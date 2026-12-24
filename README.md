@@ -130,8 +130,9 @@ The [bidirectional examples][examples] show how to use
   Both give the server 10 seconds to complete the opening handshake. Change that with
   `open_timeout` for `websockets` and `timeout` for `websocket-client`.
   Both refuse messages over 1 MiB. Change that with `max_size`, in bytes.
-  Both send a WebSocket ping every 20 seconds and end the connection if no answer
-  arrives in 20 more. Change that with `ping_interval` and `ping_timeout`.
+  `websockets` sends a WebSocket ping every 20 seconds and ends the connection if no answer
+  arrives in 20 more. `websocket-client` does so only if you set `ping_interval`. Change the
+  limits with `ping_interval` and `ping_timeout`.
 - **Frames** — An endpoint accepts text frames, or binary ones with
   `frame_type=WebSocketFrameType.Binary`. It sends binary frames when its
   `serializing_socket_cls` returns `bytes` and text frames otherwise, and so does the

@@ -6,6 +6,7 @@ Runs as a script in the environment of either one, so it uses only what both of 
 import argparse
 import asyncio
 import json
+import os
 import socket
 from typing import TYPE_CHECKING, Any, Optional, cast
 
@@ -23,6 +24,7 @@ from fastapi_websocket_rpc import (
     WebSocketRpcClient,
     WebsocketRPCEndpoint,
 )
+from fastapi_websocket_rpc.rpc_methods import NoResponse
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket
 
 if TYPE_CHECKING:
@@ -166,6 +168,10 @@ class PeerMethods(ResultMethods, RpcUtilityMethods):
         self.recorded.append(number)
         return number
 
+    async def ignore(self, text: str) -> type[NoResponse]:
+        del text
+        return NoResponse
+
     async def sleep(self, seconds: float) -> bool:
         await asyncio.sleep(seconds)
         return True
@@ -293,8 +299,12 @@ async def keep_alive_during_slow_on_connect(client: WebSocketRpcClient) -> objec
 
 
 async def keep_alive_during_slow_method(client: WebSocketRpcClient) -> object:
-    result = (await client.call("sleep", {"seconds": 0.8}, timeout=None)).result
-    return [result, (await client.other.echo(text="still open")).result]
+    slow = asyncio.create_task(client.call("sleep", {"seconds": 0.8}, timeout=None))
+    # More than the socket buffers take, for a server that does not read meanwhile.
+    text = os.urandom(450_000).hex()
+    for _ in range(20):
+        await client.channel.async_call("ignore", {"text": text})
+    return [(await slow).result, (await client.other.echo(text="still open")).result]
 
 
 async def channel_ids(client: WebSocketRpcClient) -> object:
@@ -450,7 +460,7 @@ def run_server(options: argparse.Namespace) -> None:
     ).register_route(app)
     listener = socket.create_server(("127.0.0.1", options.port))
     print(listener.getsockname()[1], flush=True)
-    config = uvicorn.Config(app, log_level="warning", lifespan="off")
+    config = uvicorn.Config(app, ws=options.ws, log_level="warning", lifespan="off")
     uvicorn.Server(config).run(sockets=[listener])
 
 
@@ -462,6 +472,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     server = commands.add_parser("server")
     server.add_argument("--port", type=int, default=0)
+    server.add_argument("--ws", default="auto")
     server.add_argument("--connect-seconds", type=float, default=0)
     client = commands.add_parser("client")
     client.add_argument("scenario", choices=[*SCENARIOS, "reconnect"])

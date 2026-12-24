@@ -37,7 +37,7 @@ def released_python(tmp_path_factory: pytest.TempPathFactory) -> str:
     python = environment / "bin" / "python"
     uv = ["uv", "--no-config", "--quiet"]
     subprocess.run([*uv, "venv", "--python", sys.executable, environment], check=True)
-    packages = [RELEASED, "uvicorn", "--exclude-newer", RELEASED_BEFORE]
+    packages = [RELEASED, "uvicorn", "wsproto", "--exclude-newer", RELEASED_BEFORE]
     subprocess.run([*uv, "pip", "install", "--python", python, *packages], check=True)
     return str(python)
 
@@ -129,6 +129,19 @@ def test_websocket_client_calls_a_released_binary_endpoint(released_python: str)
 )
 def test_scenario(pythons: tuple[str, str], scenario: str, expected: object) -> None:
     assert exchange(pythons, scenario) == expected
+
+
+@pytest.mark.parametrize(
+    "transport", ["WebSocketsClientHandler", "ProxyEnabledWebSocketClientHandler"]
+)
+def test_released_server_that_does_not_read_during_a_method(
+    released_python: str, transport: str
+) -> None:
+    """With wsproto uvicorn stops reading while a message waits for the released server."""
+    with running_server(released_python, "--ws", "wsproto") as (uri, _):
+        scenario = "keep_alive_during_slow_method"
+        end = run_client(sys.executable, scenario, uri, "--transport", transport)
+        assert end == [True, "still open"]
 
 
 def test_slow_on_connect(pythons: tuple[str, str]) -> None:

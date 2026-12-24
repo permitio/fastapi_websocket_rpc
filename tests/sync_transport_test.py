@@ -160,33 +160,13 @@ async def test_pings_need_no_answer_while_nothing_reads() -> None:
         await transport.close()
 
 
-@pytest.mark.parametrize("options", [{}, {"ping_interval": 0.1, "ping_timeout": 0.1}])
-async def test_peer_that_answers_no_ping_ends_the_connection(
-    monkeypatch: pytest.MonkeyPatch, options: dict[str, float]
-) -> None:
-    if not options:
-        monkeypatch.setattr(websocket_rpc_client, "PING_INTERVAL", 0.1)
-        monkeypatch.setattr(websocket_rpc_client, "PING_TIMEOUT", 0.1)
+async def test_peer_that_answers_no_ping_ends_the_connection() -> None:
     transport = ProxyEnabledWebSocketClientHandler()
     async with mute_peer(handshake=True) as peer, asyncio.timeout(2):
-        await transport.connect(peer.uri, **options)
+        await transport.connect(peer.uri, ping_interval=0.1, ping_timeout=0.1)
         assert await transport.recv() is None
         assert (transport.close_code, transport.close_reason) == (1011, "keepalive ping timeout")
         await peer.closed.wait()
-
-
-async def test_pings_can_be_turned_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(websocket_rpc_client, "PING_TIMEOUT", 0.05)
-    monkeypatch.setattr(websocket_rpc_client, "CLOSE_TIMEOUT", 0.05)
-    transport = ProxyEnabledWebSocketClientHandler()
-    async with mute_peer(handshake=True) as peer:
-        await transport.connect(peer.uri, ping_interval=None)
-        reading = asyncio.create_task(transport.recv())
-        await asyncio.wait({reading}, timeout=0.3)
-        assert not reading.done()
-        assert not peer.reached.is_set()
-        reading.cancel()
-        await transport.close()
 
 
 async def test_closing_transport_sends_no_ping(monkeypatch: pytest.MonkeyPatch) -> None:

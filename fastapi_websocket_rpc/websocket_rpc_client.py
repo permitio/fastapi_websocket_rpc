@@ -57,7 +57,6 @@ if TYPE_CHECKING:
 # As in websockets.
 OPEN_TIMEOUT = 10
 MAX_MESSAGE_BYTES = 2**20
-PING_INTERVAL = 20
 PING_TIMEOUT = 20
 CLOSE_TIMEOUT = 3
 SEND_CLOSE_TIMEOUT = 0.2
@@ -126,10 +125,10 @@ def _check_pong(answer: RpcResponse[Any]) -> RpcResponse[Any]:
     return answer
 
 
-def _mark_as_reported(reader: asyncio.Task[None]) -> None:
-    """Keep asyncio from logging the error, with its text, that the channel has logged."""
-    if not reader.cancelled():
-        reader.exception()
+def _mark_as_reported(task: asyncio.Task[Any]) -> None:
+    """Keep asyncio from logging an error that others have logged."""
+    if not task.cancelled():
+        task.exception()
 
 
 def _wake_reader(connection: websocket.WebSocket) -> None:
@@ -236,9 +235,10 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
             uri: Address of the server.
             **connect_kwargs: Options of websocket.create_connection. ``timeout`` limits the
                 opening handshake, by default to 10 seconds, not the connection afterwards.
-                ``ping_interval`` and ``ping_timeout`` mean the same as for websockets: every
-                20 seconds the peer gets a WebSocket ping, and the connection ends when
-                nothing arrives for 20 seconds after it. None turns either off.
+                With ``ping_interval`` the peer gets a WebSocket ping every so many seconds,
+                and the connection ends when nothing arrives for ``ping_timeout`` seconds after
+                it, by default 20. There are no pings by default, because a server of 0.1.x may
+                not read, so not answer, while a method runs.
                 Redirects are followed only with ``redirect_limit``. Every target gets the
                 same headers and cookies.
                 ``max_size`` limits the bytes of a received message, by default to 1 MiB.
@@ -256,7 +256,7 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self._released = False
         limit = connect_kwargs.pop("timeout", OPEN_TIMEOUT)
         self._frame_type = connect_kwargs.pop("frame_type", WebSocketFrameType.Text)
-        ping_interval = connect_kwargs.pop("ping_interval", PING_INTERVAL)
+        ping_interval = connect_kwargs.pop("ping_interval", None)
         ping_timeout = connect_kwargs.pop("ping_timeout", PING_TIMEOUT)
         connect_kwargs.setdefault("redirect_limit", 0)
         try:
@@ -569,8 +569,8 @@ class WebSocketRpcClient:
         keep_alive: Seconds between RPC pings, 0 for none. The connection closes when the
             server does not answer one within default_response_timeout, or within 60 seconds
             if that is None or if the server has not answered any ping yet. While other calls
-            wait for their replies it stays open, because a server of 0.1.x answers in order,
-            unless the ping cannot even be sent in that time.
+            wait for their replies it stays open, because a server of 0.1.x answers in order.
+            Give calls a timeout to find a server that stops during one.
         serializing_socket_cls: Encodes and decodes the messages on top of the transport.
         websocket_client_handler_cls: Transport, WebSocketsClientHandler by default.
         **kwargs: Options for the connect call of the transport's library, such as
@@ -821,22 +821,24 @@ class WebSocketRpcClient:
         limit = self.channel.default_response_timeout
         if limit is None or self._server_is_starting:
             limit = max(limit or 0, KEEP_ALIVE_TIMEOUT)
-        deadline = asyncio.get_running_loop().time() + limit
-        calls_wait = self._calls_wait()
-        async with asyncio.timeout_at(deadline):
-            ping = await self.channel.async_call("_ping_")
+        answer = asyncio.create_task(self._ping(timeout=None))
+        answer.add_done_callback(_mark_as_reported)
         try:
-            async with asyncio.timeout_at(deadline):
-                _check_pong(await self.channel.wait_for_response(ping, timeout=None))
+            while not answer.done():
+                calls_wait = self._calls_wait()
+                await asyncio.wait({answer}, timeout=limit)
+                # A server of 0.1.x answers after the calls that came before, and may not even
+                # read until then.
+                if not (answer.done() or calls_wait or self._calls_wait()):
+                    raise TimeoutError
+            await answer
             self._server_is_starting = False
-        except TimeoutError:
-            # A server of 0.1.x answers after the calls that came before. The pings of the
-            # transport find one that is gone.
-            if not calls_wait and not self._calls_wait():
-                raise
+        finally:
+            answer.cancel()
 
     def _calls_wait(self) -> bool:
-        return bool(self.channel._awaited)  # noqa: SLF001 - the client owns its channel.
+        waiting = self.channel._awaited  # noqa: SLF001 - the client owns its channel.
+        return any(promise.request.method != "_ping_" for promise in waiting)
 
     async def wait_on_rpc_ready(self) -> None:
         """Wait until the server answers an RPC ping, for 5 seconds at most.
