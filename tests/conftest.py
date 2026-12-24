@@ -22,8 +22,17 @@ async def serve(
     app: FastAPI,
     ws: Literal["websockets", "websockets-sansio"] = "websockets-sansio",
     ws_max_size: int = 16 * 1024 * 1024,
+    ws_ping_seconds: float = 20,
 ) -> AsyncGenerator[str, None]:
-    config = uvicorn.Config(app, ws=ws, ws_max_size=ws_max_size, log_config=None, lifespan="off")
+    config = uvicorn.Config(
+        app,
+        ws=ws,
+        ws_max_size=ws_max_size,
+        ws_ping_interval=ws_ping_seconds,
+        ws_ping_timeout=ws_ping_seconds,
+        log_config=None,
+        lifespan="off",
+    )
     server = uvicorn.Server(config)
     with socket() as listener:
         listener.bind(("127.0.0.1", 0))

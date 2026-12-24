@@ -24,6 +24,13 @@ INTERNAL_ERROR = 1011
 # A close frame has 125 bytes, two of them for the code.
 MAX_CLOSE_REASON_BYTES = 123
 
+# Requests wait for their turn in memory. Each counts as its message plus the overhead.
+REQUEST_OVERHEAD_BYTES = 1024
+# Past this size the channel stops reading, unless a local call waits for its reply.
+PAUSE_READING_BYTES = 16 * 1024 * 1024
+# Past this size the channel refuses the peer.
+MAX_BACKLOG_BYTES = 128 * 1024 * 1024
+
 
 class DEFAULT_TIMEOUT:
     """Use the channel timeout, distinct from None, which disables deadlines."""
@@ -129,6 +136,40 @@ def _first_error(group: ExceptionGroup[Exception]) -> Exception:
     return _first_error(error) if isinstance(error, ExceptionGroup) else error
 
 
+class _Backlog:
+    """Requests that wait for their turn, in order."""
+
+    def __init__(self) -> None:
+        self._requests: asyncio.Queue[tuple[RpcRequest, int]] = asyncio.Queue()
+        self._bytes = 0
+        self._changed = asyncio.Event()
+
+    def put(self, request: RpcRequest, message_bytes: int) -> None:
+        size = message_bytes + REQUEST_OVERHEAD_BYTES
+        # A single request is never too much: the transport limits the size of a message.
+        if self._bytes and self._bytes + size > MAX_BACKLOG_BYTES:
+            raise RpcRefusedError("too many requests are waiting")
+        self._bytes += size
+        self._requests.put_nowait((request, size))
+
+    async def get(self) -> RpcRequest:
+        request, size = await self._requests.get()
+        self._bytes -= size
+        self.notify()
+        return request
+
+    def is_full(self) -> bool:
+        return self._bytes >= PAUSE_READING_BYTES
+
+    def notify(self) -> None:
+        """Wake the reader, which then checks again whether it may go on."""
+        self._changed.set()
+
+    async def wait_for_change(self) -> None:
+        self._changed.clear()
+        await self._changed.wait()
+
+
 class RpcChannel:
     """Dispatch local methods and correlate responses for a single WebSocket connection.
 
@@ -161,6 +202,7 @@ class RpcChannel:
         self._disconnect_handlers: list[OnDisconnectCallback] = []
         self._error_handlers: list[OnErrorCallback] = []
         self._closed = asyncio.Event()
+        self._backlog = _Backlog()
         self._send_failed = False
         self._stopped_reading = False
         self._disconnect_task: asyncio.Task[None] | None = None
@@ -198,6 +240,7 @@ class RpcChannel:
             await self.socket.send(data)
         except RpcChannelClosedException:
             self._send_failed = True
+            self._backlog.notify()
             raise
 
     async def receive(self) -> object | None:
@@ -229,6 +272,7 @@ class RpcChannel:
         self.close_code = code
         self.close_reason = reason
         self._closed.set()
+        self._backlog.notify()
         for promise in self.requests.values():
             promise.set()
 
@@ -243,17 +287,18 @@ class RpcChannel:
     async def serve(self, *, connect: bool = False) -> None:
         """Read replies even while a local method awaits an RPC on the same socket.
 
-        Keep requests ordered in one worker. Bound the backlog so an unresponsive
-        handler cannot result in unbounded memory use or task creation.
+        One worker runs the requests in order, however many arrive at once. The channel
+        reads ahead, so that replies and WebSocket pings do not wait behind requests. Past
+        16 MiB of waiting requests it stops reading until some of them ran. While a local
+        call waits for its reply it reads on, and refuses the peer past 128 MiB.
 
         An error of a method or a connect callback closes the channel, then is raised here.
         """
-        requests: asyncio.Queue[RpcRequest] = asyncio.Queue(maxsize=16)
         try:
             async with asyncio.TaskGroup() as tasks:
-                worker = tasks.create_task(self._run_requests(requests, connect=connect))
+                worker = tasks.create_task(self._run_requests(connect=connect))
                 try:
-                    await self._read(requests)
+                    await self._read()
                 finally:
                     worker.cancel()
         except ExceptionGroup as group:
@@ -263,19 +308,23 @@ class RpcChannel:
         await self._close_after(error)
         raise error
 
-    async def _read(self, requests: asyncio.Queue[RpcRequest]) -> None:
+    async def _read(self) -> None:
         while (message := await self._receive_message()) is not None:
             if message.response is not None:
                 await self.on_response(message.response)
             if message.request is not None:
-                requests.put_nowait(message.request)
+                self._backlog.put(message.request, self.socket.received_size)
+            while self._backlog.is_full() and not self.requests and not self._is_over():
+                await self._backlog.wait_for_change()
 
-    async def _run_requests(self, requests: asyncio.Queue[RpcRequest], *, connect: bool) -> None:
+    async def _run_requests(self, *, connect: bool) -> None:
         try:
             if connect:
                 await self.on_connect()
             while True:
-                await self._dispatch(await requests.get())
+                await self._dispatch(await self._backlog.get())
+                # Quick requests may never suspend. Let the reader and other tasks run.
+                await asyncio.sleep(0)
         except RpcChannelClosedException:
             # A peer that left is no error. The reader learns how the connection ended.
             if not self._is_over():
@@ -489,6 +538,7 @@ class RpcChannel:
             raise ValueError("An RPC request with this call ID is already pending.")
         request = RpcRequest(method=name, arguments=args or {}, call_id=call_id)
         promise = self.requests[call_id] = RpcPromise(request)
+        self._backlog.notify()
         try:
             await self.send(RpcMessage(request=request))
         except BaseException:

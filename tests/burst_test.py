@@ -1,0 +1,197 @@
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING
+
+import pytest
+from fastapi import FastAPI
+from typing_extensions import override
+
+from fastapi_websocket_rpc import (
+    RpcChannel,
+    RpcMethodsBase,
+    RpcRefusedError,
+    WebSocketRpcClient,
+    WebsocketRPCEndpoint,
+    rpc_channel,
+)
+from fastapi_websocket_rpc.rpc_methods import NoResponse
+from tests.channel_test import Socket
+
+if TYPE_CHECKING:
+    from tests.conftest import Server
+
+BURST = 5000
+
+
+class Recorder(RpcMethodsBase):
+    """Record requests in the order they run, slowly enough for a backlog to build up."""
+
+    def __init__(self, *, nested: bool = False, seconds: float = 0) -> None:
+        self.numbers: list[int] = []
+        self.done = asyncio.Event()
+        self.nested = nested
+        self.seconds = seconds
+
+    async def record(self, number: int, last: int) -> type[NoResponse]:
+        if self.nested and number % 1000 == 0:
+            assert (await self.channel.other.confirm(number=number)).result == str(number)
+        await asyncio.sleep(0.1 if number == 0 else self.seconds)
+        self.numbers.append(number)
+        if number == last:
+            self.done.set()
+        return NoResponse
+
+    async def confirm(self, number: int) -> str:
+        return str(number)
+
+    async def send_burst(self, count: int) -> None:
+        for number in range(count):
+            await self.channel.async_call("record", {"number": number, "last": count - 1})
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("to_server", [True, False])
+async def test_burst_runs_completely_and_in_order(
+    run_server: Server, *, nested: bool, to_server: bool
+) -> None:
+    server, client_methods = Recorder(nested=nested), Recorder(nested=nested)
+    app = FastAPI()
+    WebsocketRPCEndpoint(server).register_route(app)
+    async with (
+        run_server(app) as uri,
+        WebSocketRpcClient(uri, client_methods, retry_config=False) as client,
+    ):
+        if to_server:
+            receiver = server
+            for number in range(BURST):
+                await client.channel.async_call("record", {"number": number, "last": BURST - 1})
+        else:
+            receiver = client_methods
+            await client.other.send_burst(count=BURST)
+        await asyncio.wait_for(receiver.done.wait(), 10)
+        assert receiver.numbers == list(range(BURST))
+        assert (await client.ping()).result == "pong"
+
+
+async def test_long_backlog_answers_websocket_pings(run_server: Server) -> None:
+    recorder = Recorder(seconds=0.002)
+    app = FastAPI()
+    WebsocketRPCEndpoint(recorder).register_route(app)
+    async with (
+        run_server(app, ws_ping_seconds=0.2) as uri,
+        WebSocketRpcClient(uri, retry_config=False) as client,
+    ):
+        for number in range(500):
+            await client.channel.async_call("record", {"number": number, "last": 499})
+        await asyncio.wait_for(recorder.done.wait(), 10)
+        assert not client.channel.isClosed()
+
+
+class ScriptedSocket(Socket):
+    """Deliver ready messages without ever suspending, as a full receive buffer does."""
+
+    def __init__(self, count: int, size: int = 0) -> None:
+        super().__init__()
+        self.count = count
+        self.size = size
+        self.delivered = 0
+        self.closed = asyncio.Event()
+
+    @property
+    @override
+    def received_size(self) -> int:
+        return self.size
+
+    @override
+    async def recv(self) -> object | None:
+        if self.delivered == self.count or self.closed.is_set():
+            await self.closed.wait()
+            return None
+        self.delivered += 1
+        return {"request": {"method": "work"}}
+
+    @override
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        self.closed.set()
+
+
+class Worker(RpcMethodsBase):
+    def __init__(self, expected: int = 0) -> None:
+        self.expected = expected
+        self.finished: list[int] = []
+        self.done = asyncio.Event()
+        self.resume = asyncio.Event()
+        self.ask_peer = asyncio.Event()
+
+    async def work(self) -> type[NoResponse]:
+        await self.resume.wait()
+        if self.ask_peer.is_set():
+            await self.channel.other.never_answered()
+        self.finished.append(len(self.finished))
+        if len(self.finished) == self.expected:
+            self.done.set()
+        return NoResponse
+
+
+async def _settle() -> None:
+    for _ in range(100):
+        await asyncio.sleep(0)
+
+
+async def test_reading_pauses_while_the_backlog_is_full(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rpc_channel, "PAUSE_READING_BYTES", 100_000)
+    methods, socket = Worker(expected=50), ScriptedSocket(count=50, size=10_000)
+    channel = RpcChannel(methods, socket)
+    serving = asyncio.create_task(channel.serve())
+    await _settle()
+    assert methods.finished == []
+    assert 10 <= socket.delivered <= 12
+    methods.resume.set()
+    await asyncio.wait_for(methods.done.wait(), 3)
+    assert socket.delivered == 50
+    await channel.close()
+    await asyncio.wait_for(serving, 3)
+
+
+async def test_close_ends_a_channel_that_paused_reading(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rpc_channel, "PAUSE_READING_BYTES", 10_000)
+    channel = RpcChannel(Worker(), ScriptedSocket(count=50, size=10_000))
+    serving = asyncio.create_task(channel.serve())
+    await _settle()
+    await channel.close()
+    await asyncio.wait_for(serving, 3)
+
+
+async def test_reading_goes_on_up_to_the_limit_while_a_reply_is_missing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(rpc_channel, "PAUSE_READING_BYTES", 50_000)
+    monkeypatch.setattr(rpc_channel, "MAX_BACKLOG_BYTES", 500_000)
+    methods, socket = Worker(), ScriptedSocket(count=1000, size=10_000)
+    channel = RpcChannel(methods, socket)
+    serving = asyncio.create_task(channel.serve())
+    await _settle()
+    assert socket.delivered < 10
+    methods.ask_peer.set()
+    methods.resume.set()
+    with pytest.raises(RpcRefusedError, match="too many requests are waiting"):
+        await asyncio.wait_for(serving, 3)
+    assert 40 < socket.delivered < 60
+    assert (channel.close_code, channel.close_reason) == (1008, "too many requests are waiting")
+    assert len(caplog.records) == 1
+
+
+async def test_backlog_of_quick_requests_leaves_time_for_other_tasks() -> None:
+    methods = Worker()
+    methods.resume.set()
+    channel = RpcChannel(methods, ScriptedSocket(count=1000))
+    serving = asyncio.create_task(channel.serve())
+    seen = set()
+    async with asyncio.timeout(3):
+        while len(methods.finished) < 1000:
+            seen.add(len(methods.finished))
+            await asyncio.sleep(0)
+    assert len(seen) > 100
+    await channel.close()
+    await serving

@@ -26,6 +26,14 @@ class SimpleWebSocket(ABC, Generic[Outgoing, Incoming]):
         """Reason the connection ended with, None while open or if unknown."""
         return None
 
+    @property
+    def received_size(self) -> int:
+        """Size of the last message that recv returned, 0 if unknown.
+
+        The channel uses it to bound the memory of requests that wait for their turn.
+        """
+        return 0
+
     @abstractmethod
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
         """Open the transport with the supplied connection options."""
@@ -63,6 +71,7 @@ class JsonSerializingWebSocket(SimpleWebSocket["RpcMessage", object]):
 
     def __init__(self, websocket: Transport) -> None:
         self._websocket = websocket
+        self._received_size = 0
 
     @property
     @override
@@ -75,6 +84,12 @@ class JsonSerializingWebSocket(SimpleWebSocket["RpcMessage", object]):
     def close_reason(self) -> str | None:
         """Close reason of the wrapped transport."""
         return self._websocket.close_reason
+
+    @property
+    @override
+    def received_size(self) -> int:
+        """Length of the last encoded message."""
+        return self._received_size
 
     @override
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
@@ -98,6 +113,7 @@ class JsonSerializingWebSocket(SimpleWebSocket["RpcMessage", object]):
         msg = await self._websocket.recv()
         if msg is None:
             return None
+        self._received_size = len(msg)
         try:
             decoded = self._deserialize(msg)
         except RecursionError as error:

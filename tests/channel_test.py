@@ -31,7 +31,7 @@ class Socket(SimpleWebSocket[RpcMessage, object]):
         self.sent.append(msg)
 
     @override
-    async def recv(self) -> None:
+    async def recv(self) -> object | None:
         return None
 
     @override

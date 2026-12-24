@@ -57,5 +57,12 @@ connection logs one warning.
 - Use `register_connect_handler`, `register_disconnect_handler` and `register_error_handler`
   to add callbacks to an existing `WebsocketRPCEndpoint`.
 
+## Requests that wait
+
+A method can now call the peer and wait for the reply while more requests arrive. Requests
+still run one at a time, in order. The [README](README.md) has the limits of the backlog.
+Requests that wait when the peer disconnects do not run, and the one that runs is cancelled.
+A custom serializing socket reports `received_size` to have its messages counted in full.
+
 Test both sides of a call, including authentication failures, callback delivery and
 disconnects. The [examples](examples/) include a custom route and a client that sends headers.
