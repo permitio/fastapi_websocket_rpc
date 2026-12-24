@@ -117,6 +117,8 @@ The [bidirectional examples][examples] show how to use
   `additional_headers` and `proxy` as connection options. For the alternative transport,
   install `uv add 'fastapi-websocket-rpc[websocket-client]'` and pass
   `websocket_client_handler_cls=ProxyEnabledWebSocketClientHandler` to the client.
+  Both give the server 10 seconds to complete the opening handshake. Change that with
+  `open_timeout` for `websockets` and `timeout` for `websocket-client`.
 - **Bursts** — Each side runs the requests of its peer one at a time, in order.
   Requests that arrive meanwhile wait in memory. Past 16 MiB of them the channel stops
   reading until some of them ran. While a method waits for a reply from the peer it reads on,

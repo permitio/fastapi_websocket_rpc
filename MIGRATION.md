@@ -44,6 +44,11 @@ the limit. The `websocket-client` transport has no such limit.
 - An error in the configuration ends the attempts and is raised at once: a URI that is not
   valid, an unknown connection option such as `extra_headers`, or a missing extra. In 0.1.29
   the client tried again forever.
+- With the `websocket-client` transport, `timeout` limits only the opening handshake, by
+  default to 10 seconds. In 0.1.29 there was no default, and the option also ended the
+  reader of a connection that was idle for that long.
+- Each `websocket-client` connection uses up to three threads of its own, not those that
+  `asyncio.to_thread` shares.
 - `close()` in another task ends the attempts too. The task that connects gets
   `RpcChannelClosedException`.
 - If the connection closes while the `on_connect` callbacks run, they are cancelled and the

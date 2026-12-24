@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from functools import partial
 from inspect import isawaitable
 from socket import SHUT_RDWR
 from threading import Event, Lock
@@ -38,6 +40,7 @@ from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket, Simp
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from typing import ParamSpec, TypeVar
 
     import websocket
     from tenacity import RetryCallState
@@ -45,6 +48,11 @@ if TYPE_CHECKING:
     from fastapi_websocket_rpc.schemas import RpcMessage, RpcResponse
     from fastapi_websocket_rpc.simplewebsocket import Frame, Transport
 
+    P = ParamSpec("P")
+    T = TypeVar("T")
+
+# As in websockets.
+OPEN_TIMEOUT = 10
 CLOSE_TIMEOUT = 3
 NORMAL_CLOSE_CODES = {CloseCode.NORMAL_CLOSURE, CloseCode.GOING_AWAY, CloseCode.NO_STATUS_RCVD}
 
@@ -117,6 +125,17 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self._ended = Event()
         self._idle = Event()
         self._idle.set()
+        self._threads: ThreadPoolExecutor
+        self._released = False
+
+    async def _in_thread(self, function: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+        call = partial(function, *args, **kwargs)
+        return await asyncio.get_running_loop().run_in_executor(self._threads, call)
+
+    def _release(self) -> None:
+        """Let the threads end. Only the event loop starts calls, so none can come too late."""
+        self._released = True
+        self._threads.shutdown(wait=False)
 
     @property
     def _connection(self) -> websocket.WebSocket:
@@ -138,8 +157,22 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
 
     @override
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
-        """Open a connection with websocket-client options."""
+        """Open a connection with websocket-client options.
+
+        Args:
+            uri: Address of the server.
+            **connect_kwargs: Options of websocket.create_connection. ``timeout`` limits the
+                opening handshake, by default to 10 seconds, not the connection afterwards.
+
+        Raises:
+            TimeoutError: The server did not complete the handshake in time.
+        """
         _check_uri(uri)
+        # One thread reads, one sends and one closes. A read blocks its thread until a message
+        # arrives, so a few connections would use up the threads that the event loop shares.
+        self._threads = ThreadPoolExecutor(3, thread_name_prefix="rpc-websocket")
+        self._released = False
+        limit = connect_kwargs.pop("timeout", OPEN_TIMEOUT)
         socket_class = connect_kwargs.pop("class_", self._client.WebSocket)
         opening: list[websocket.WebSocket] = []
         abandoned = Event()
@@ -152,44 +185,63 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
 
         def open_connection() -> websocket.WebSocket:
             connection = self._client.create_connection(
-                uri, class_=OpeningWebSocket, **connect_kwargs
+                uri, timeout=limit, class_=OpeningWebSocket, **connect_kwargs
             )
+            connection.settimeout(None)
             with lock:
                 if abandoned.is_set():
                     connection.shutdown()
             return connection
 
+        async def open_or_abandon() -> websocket.WebSocket:
+            try:
+                return await self._in_thread(open_connection)
+            except asyncio.CancelledError:
+                # The thread cannot be cancelled: end its handshake, or the connection it opened.
+                with lock:
+                    abandoned.set()
+                    for connection in opening:
+                        _wake_reader(connection)
+                        if connection.connected:
+                            connection.shutdown()
+                raise
+
         try:
-            self._websocket = await asyncio.to_thread(open_connection)
-        except asyncio.CancelledError:
-            # The thread cannot be cancelled: end its handshake, or the connection it opened.
-            with lock:
-                abandoned.set()
-                for connection in opening:
-                    _wake_reader(connection)
-                    if connection.connected:
-                        connection.shutdown()
-            raise
+            # The timeout of websocket-client starts again with every read.
+            async with asyncio.timeout(limit):
+                self._websocket = await open_or_abandon()
+        except (TimeoutError, self._client.WebSocketTimeoutException) as error:
+            raise TimeoutError("timed out during opening handshake") from error
+        finally:
+            if self._websocket is None:
+                self._release()
 
     @override
     async def send(self, msg: Frame) -> None:
         """Send one text or binary frame."""
         connection = self._connection
+        if self._released:
+            raise RpcChannelClosedException("The WebSocket connection is closed.")
         opcodes = self._client.ABNF
         opcode = opcodes.OPCODE_BINARY if isinstance(msg, bytes) else opcodes.OPCODE_TEXT
         try:
-            await asyncio.to_thread(connection.send, msg, opcode)
-        except (self._client.WebSocketConnectionClosedException, OSError) as error:
+            await self._in_thread(connection.send, msg, opcode)
+        except (
+            self._client.WebSocketConnectionClosedException,
+            self._client.WebSocketTimeoutException,
+            OSError,
+        ) as error:
             raise RpcChannelClosedException("The WebSocket connection is closed.") from error
 
     @override
     async def recv(self) -> Frame | None:
         """Read one frame or return None once the connection is closed."""
         connection = self._connection
-        if self._ended.is_set():
+        if self._released:
             return None
-        frame = await asyncio.to_thread(self._read, connection)
+        frame = await self._in_thread(self._read, connection)
         if frame is None:
+            self._release()
             self._report_close()
         return frame
 
@@ -210,8 +262,6 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
             if opcode == self._client.ABNF.OPCODE_BINARY:
                 return data
             self._end(connection, Close.parse(data))
-        except self._client.WebSocketTimeoutException:
-            raise
         except (self._client.WebSocketPayloadException, UnicodeDecodeError):
             self._fail(connection, Close(CloseCode.INVALID_DATA, "invalid UTF-8"))
         except self._client.WebSocketProtocolException:
@@ -237,28 +287,31 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
     async def close(self, code: int = 1000, reason: str = "") -> None:
         """Close the connection. A peer that does not answer is dropped after 3 seconds."""
         connection = self._websocket
-        if connection is None or self._close is not None:
+        if connection is None:
+            return
+        if self._close is not None:
             self._report_close()
+            self._release()
             return
         self._close_known = True
         self._close = Close(code, reason)
         try:
             with suppress(TimeoutError):
                 async with asyncio.timeout(CLOSE_TIMEOUT):
-                    await asyncio.to_thread(self._finish, connection, self._close)
+                    await self._in_thread(self._finish, connection, self._close)
         finally:
             _wake_reader(connection)
             if self._idle.is_set():
                 connection.shutdown()
+            self._release()
 
     def _finish(self, connection: websocket.WebSocket, close: Close) -> None:
         """Send the close frame, then read until the peer answers it."""
         with suppress(self._client.WebSocketException, OSError):
             connection.send_close(close.code, close.reason)
-        with suppress(self._client.WebSocketTimeoutException):
-            while not self._ended.is_set():
-                self._idle.wait()
-                self._read(connection)
+        while not self._ended.is_set():
+            self._idle.wait()
+            self._read(connection)
 
 
 class WebSocketsClientHandler(SimpleWebSocket["Frame", "Frame"]):
