@@ -465,12 +465,16 @@ async def test_reading_pauses_for_many_small_requests(monkeypatch: pytest.Monkey
     await asyncio.wait_for(serving, 3)
 
 
-async def test_single_request_may_exceed_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_single_waiting_request_may_exceed_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(rpc_channel, "MAX_BACKLOG_BYTES", 5_000)
-    methods = Worker(expected=1)
-    methods.resume.set()
-    channel = RpcChannel(methods, ScriptedSocket(count=1, size=10_000))
+    methods = Worker(expected=2)
+    # The first request runs at once, so only the second one waits.
+    channel = RpcChannel(methods, ScriptedSocket(count=2, size=10_000))
     serving = asyncio.create_task(channel.serve())
+    await _settle()
+    methods.resume.set()
     await asyncio.wait_for(methods.done.wait(), 3)
     await channel.close()
     await asyncio.wait_for(serving, 3)
