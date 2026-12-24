@@ -1,0 +1,242 @@
+"""The released package talks to this checkout, in its own environment and over a real socket."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+from threading import Thread
+from typing import TYPE_CHECKING
+
+import pytest
+from websockets.sync.client import connect
+from websockets.sync.server import serve
+
+from tests.result_type_test import RELEASED_REPLIES
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
+    from websockets.sync.server import ServerConnection
+
+RELEASED = "fastapi-websocket-rpc[websocket-client]==0.1.29"
+# Dependencies of the time when the package was released, as its installations have them.
+RELEASED_BEFORE = "2025-05-15"
+PEER = Path(__file__).with_name("wire_peer.py")
+
+pytestmark = [pytest.mark.wire_compat, pytest.mark.timeout(120)]
+
+
+@pytest.fixture(scope="session")
+def released_python(tmp_path_factory: pytest.TempPathFactory) -> str:
+    environment = tmp_path_factory.mktemp("released")
+    python = environment / "bin" / "python"
+    uv = ["uv", "--no-config", "--quiet"]
+    subprocess.run([*uv, "venv", "--python", sys.executable, environment], check=True)
+    packages = [RELEASED, "uvicorn", "--exclude-newer", RELEASED_BEFORE]
+    subprocess.run([*uv, "pip", "install", "--python", python, *packages], check=True)
+    return str(python)
+
+
+@pytest.fixture(params=["released server", "released client"])
+def pythons(request: pytest.FixtureRequest, released_python: str) -> tuple[str, str]:
+    """Interpreters of the server and of the client."""
+    if request.param == "released server":
+        return released_python, sys.executable
+    return sys.executable, released_python
+
+
+def command(python: str, *arguments: str) -> list[str]:
+    # -P keeps this checkout out of the import path of the released package.
+    return [python, "-P", str(PEER), *arguments]
+
+
+@contextmanager
+def running_server(python: str, *arguments: str) -> Generator[tuple[str, subprocess.Popen[str]]]:
+    with subprocess.Popen(
+        command(python, "server", *arguments), stdout=subprocess.PIPE, text=True
+    ) as process:
+        try:
+            assert process.stdout is not None
+            yield f"ws://127.0.0.1:{int(process.stdout.readline())}/ws", process
+        finally:
+            process.terminate()
+
+
+def run_client(python: str, scenario: str, uri: str, *arguments: str) -> object:
+    result = subprocess.run(
+        command(python, "client", scenario, uri, *arguments),
+        stdout=subprocess.PIPE,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def exchange(pythons: tuple[str, str], scenario: str, *arguments: str) -> object:
+    server, client = pythons
+    with running_server(server) as (uri, _):
+        return run_client(client, scenario, uri, *arguments)
+
+
+CALLS = [["こんにちは", "str"], [{"name": "a"}, "Item"], "こんにちは"]
+
+
+@pytest.mark.parametrize(
+    "transport", ["WebSocketsClientHandler", "ProxyEnabledWebSocketClientHandler"]
+)
+def test_calls_both_ways(pythons: tuple[str, str], transport: str) -> None:
+    assert exchange(pythons, "calls", "--transport", transport) == CALLS
+
+
+def test_binary_frames(pythons: tuple[str, str]) -> None:
+    server, client = pythons
+    with running_server(server, "--frames", "binary") as (uri, _):
+        assert run_client(client, "calls", uri, "--frames", "binary") == CALLS
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("callbacks", "back"),
+        ("keep_alive", False),
+        ("channel_ids", [True, True]),
+        ("client_burst", [list(range(500))] * 2),
+        ("server_burst", [list(range(500))] * 2),
+        ("big_messages", [True, True]),
+        ("server_sends_unknown_fields", ["still open", [7]]),
+    ],
+)
+def test_scenario(pythons: tuple[str, str], scenario: str, expected: object) -> None:
+    assert exchange(pythons, scenario) == expected
+
+
+def test_nested_calls(released_python: str) -> None:
+    """The side that nests is this checkout, because the released one cannot."""
+    assert exchange((sys.executable, released_python), "nested_on_server") == "nested"
+    assert exchange((released_python, sys.executable), "nested_on_client") == "nested"
+
+
+CLOSED = "RpcChannelClosedException"
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("refused", [CLOSED, 1008, "not allowed"]),
+        ("unknown_method", [CLOSED, 1008, "The requested RPC method is not available."]),
+        ("contradicting_result", [CLOSED, 1011, "internal error"]),
+    ],
+)
+def test_released_client_sees_why_it_is_closed(
+    released_python: str, scenario: str, expected: list[object]
+) -> None:
+    assert exchange((sys.executable, released_python), scenario) == expected
+
+
+@pytest.mark.parametrize(
+    ("scenario", "code"),
+    [
+        ("too_big_reply", 1009),
+        ("server_sends_invalid_json", 1008),
+        ("server_sends_no_rpc_message", 1008),
+    ],
+)
+def test_client_closes_after_a_bad_message_of_a_released_server(
+    released_python: str, scenario: str, code: int
+) -> None:
+    end = exchange((released_python, sys.executable), scenario)
+    assert isinstance(end, list)
+    assert end[1] == code
+
+
+def test_timeout_ends_a_call_that_a_released_server_drops(released_python: str) -> None:
+    end = exchange((released_python, sys.executable), "refused_without_close")
+    assert end == ["TimeoutError", False]
+
+
+@pytest.mark.parametrize("stop", ["terminate", "kill"])
+def test_client_reconnects_after_a_server_restart(pythons: tuple[str, str], stop: str) -> None:
+    server, client = pythons
+    with (
+        running_server(server) as (uri, first),
+        subprocess.Popen(
+            command(client, "client", "reconnect", uri), stdout=subprocess.PIPE, text=True
+        ) as process,
+    ):
+        assert process.stdout is not None
+        assert process.stdout.readline() == "connected\n"
+        getattr(first, stop)()
+        first.wait(timeout=30)
+        port = uri.split(":")[2].removesuffix("/ws")
+        with running_server(server, "--port", port) as (_, second):
+            assert process.stdout.readline() == "connected\n"
+            getattr(second, stop)()
+            assert json.loads(process.stdout.readline()) == "reconnected"
+            assert process.wait(timeout=30) == 0
+
+
+def without_ids(frame: str | bytes) -> str:
+    return re.sub(r"[0-9a-f]{32}", "<id>", str(frame))
+
+
+def reply_frames(uri: str, name: str) -> list[str]:
+    """Send one request and return the frames up to the reply to a ping that follows it."""
+    frames: list[str] = []
+    with connect(uri, proxy=None) as connection:
+        for method, call_id in ((name, "1"), ("_ping_", "ping")):
+            request = {"method": method, "arguments": {}, "call_id": call_id}
+            connection.send(json.dumps({"request": request, "response": None}))
+        while '"call_id":"ping"' not in "".join(frames):
+            frames.append(without_ids(connection.recv(timeout=10)))
+    return frames
+
+
+def test_replies_have_the_released_bytes(released_python: str) -> None:
+    # A result that does not match its annotation gets no reply.
+    names = [
+        *(name for name, reply in RELEASED_REPLIES.items() if reply is not None),
+        "_get_channel_id_",
+    ]
+    with (
+        running_server(released_python) as (released, _),
+        running_server(sys.executable) as (current, _),
+    ):
+        for name in names:
+            expected = reply_frames(released, name)
+            assert len(expected) == 3  # the server asks for the channel ID first
+            assert reply_frames(current, name) == expected, name
+
+
+def request_frames(python: str) -> list[str]:
+    """Return what a client sends for a call with one argument."""
+    frames: list[str] = []
+
+    def answer(connection: ServerConnection) -> None:
+        for message in connection:
+            frames.append(without_ids(message))
+            request = json.loads(message)["request"]
+            result = "pong" if request["method"] == "_ping_" else "nested"
+            response = {"result": result, "result_type": "str", "call_id": request["call_id"]}
+            connection.send(json.dumps({"request": None, "response": response}))
+
+    with serve(answer, "127.0.0.1", 0) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            uri = f"ws://127.0.0.1:{server.socket.getsockname()[1]}/ws"
+            assert run_client(python, "nested_on_server", uri) == "nested"
+        finally:
+            server.shutdown()
+            thread.join()
+    return frames
+
+
+def test_requests_have_the_released_bytes(released_python: str) -> None:
+    released = request_frames(released_python)
+    assert len(released) == 2
+    assert request_frames(sys.executable) == released

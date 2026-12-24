@@ -1,13 +1,38 @@
-"""RPC methods that run unchanged on the released package and on this checkout."""
+"""One side of a connection, on the released package or on this checkout.
 
+Runs as a script in the environment of either one, so it uses only what both of them have.
+"""
+
+import argparse
+import asyncio
+import json
+import socket
 from typing import TYPE_CHECKING, Any, Optional, cast
 
+import uvicorn
+from fastapi import FastAPI
 from pydantic import BaseModel
+from tenacity import wait_fixed
+from typing_extensions import override
 
-from fastapi_websocket_rpc import RpcMethodsBase
+import fastapi_websocket_rpc
+from fastapi_websocket_rpc import (
+    RpcMethodsBase,
+    RpcUtilityMethods,
+    WebSocketFrameType,
+    WebSocketRpcClient,
+    WebsocketRPCEndpoint,
+)
+from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket
+from fastapi_websocket_rpc.utils import pydantic_serialize
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Coroutine, Sequence
+
+    from fastapi_websocket_rpc import RpcChannel
+    from fastapi_websocket_rpc.schemas import RpcMessage
+
+REFUSAL = cast("type[Exception]", getattr(fastapi_websocket_rpc, "RpcRefusedError", RuntimeError))
 
 
 def untyped(value: object) -> object:
@@ -113,3 +138,302 @@ class NewlyAnsweredMethods(RpcMethodsBase):
 
     async def type_checking_only(self) -> "Sequence[int]":
         return [1, 2]
+
+
+class PeerMethods(ResultMethods, RpcUtilityMethods):
+    """Methods of both sides. The started calls leave the released reader free to read replies."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pings = 0
+        self.recorded: list[int] = []
+        self.saved: Any = None
+        self.peer_id = ""
+        self.tasks: set[asyncio.Task[None]] = set()
+
+    @override
+    async def _ping_(self) -> str:
+        self.pings += 1
+        return await super()._ping_()
+
+    async def ping_count(self) -> int:
+        return self.pings
+
+    async def peer_channel_id(self) -> str:
+        return self.peer_id
+
+    async def record(self, number: int) -> int:
+        await asyncio.sleep(0.001)
+        self.recorded.append(number)
+        return number
+
+    async def recorded_numbers(self) -> list[int]:
+        return self.recorded
+
+    async def relay(self, text: str) -> str:
+        return str((await self.channel.other.echo(text=text)).result)
+
+    async def start_call(self, method: str, arguments: dict[str, Any]) -> bool:
+        async def call() -> None:
+            self.saved = (await self.channel.call(method, arguments)).result
+
+        return self._start(call())
+
+    async def start_burst(self, count: int) -> bool:
+        async def call() -> None:
+            self.saved = await burst(self.channel, count)
+
+        return self._start(call())
+
+    async def saved_result(self) -> Any:  # noqa: ANN401 - the result of any method.
+        return self.saved
+
+    async def refuse(self) -> bool:
+        raise REFUSAL("not allowed")
+
+    async def send_raw(self, text: str) -> bool:
+        await transport_of(self.channel.socket).send(text)
+        return True
+
+    def _start(self, call: "Coroutine[Any, Any, None]") -> bool:
+        task = asyncio.create_task(call)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return True
+
+
+class BinarySerializingWebSocket(JsonSerializingWebSocket):
+    @override
+    def _serialize(self, msg: "RpcMessage") -> bytes:
+        return pydantic_serialize(msg).encode()
+
+
+def transport_of(socket: object) -> Any:  # noqa: ANN401 - the releases have no common type.
+    return cast("Any", socket)._websocket  # noqa: SLF001 - neither release has a public way.
+
+
+async def burst(channel: "RpcChannel", count: int) -> list[int]:
+    promises = [await channel.async_call("record", {"number": n}) for n in range(count)]
+    return [(await channel.wait_for_response(promise)).result for promise in promises]
+
+
+async def eventually(client: WebSocketRpcClient, method: str) -> Any:  # noqa: ANN401
+    """Poll a method of the other side until it returns something."""
+    while not (result := (await client.call(method)).result):  # noqa: ASYNC110 - a remote state.
+        await asyncio.sleep(0.01)
+    return result
+
+
+async def error_of(call: "Awaitable[object]") -> str | None:
+    try:
+        await call
+    except Exception as failure:  # noqa: BLE001 - the type is what the caller sees.
+        return type(failure).__name__
+    return None
+
+
+async def end_of(client: WebSocketRpcClient, call: "Awaitable[object]") -> object:
+    """Report how a call that ends the connection looks to the caller."""
+    error = await error_of(call)
+    await client.channel.wait_until_closed()
+    connection = transport_of(transport_of(client.ws))
+    await connection.wait_closed()
+    # The released channel does not know the code.
+    known = client.channel if hasattr(client.channel, "close_code") else connection
+    return [error, cast("Any", known).close_code, cast("Any", known).close_reason]
+
+
+async def calls(client: WebSocketRpcClient) -> object:
+    text = "こんにちは"
+    echo = await client.other.echo(text=text)
+    model = await client.other.model()
+    await client.other.start_call(method="echo", arguments={"text": text})
+    return [
+        [echo.result, echo.result_type],
+        [model.result, model.result_type],
+        await eventually(client, "saved_result"),
+    ]
+
+
+async def callbacks(client: WebSocketRpcClient) -> object:
+    callback = await client.other.call_me_back(method_name="echo", args={"text": "back"})
+    # The reply to the callback is on its way before the answer to a call made after it.
+    await client.other.start_call(method="echo", arguments={"text": "sync"})
+    await eventually(client, "saved_result")
+    return (await client.other.get_response(call_id=callback.result)).result["result"]
+
+
+async def nested_on_server(client: WebSocketRpcClient) -> object:
+    return (await client.other.relay(text="nested")).result
+
+
+async def nested_on_client(client: WebSocketRpcClient) -> object:
+    await client.other.start_call(method="relay", arguments={"text": "nested"})
+    return await eventually(client, "saved_result")
+
+
+async def keep_alive(client: WebSocketRpcClient) -> object:
+    while (await client.other.ping_count()).result < 5:  # noqa: ASYNC110 - a remote state.
+        await asyncio.sleep(0.05)
+    return client.channel.isClosed()
+
+
+async def channel_ids(client: WebSocketRpcClient) -> object:
+    own = await eventually(client, "peer_channel_id")
+    other = (await client.call("_get_channel_id_")).result
+    return [own == client.channel.id, isinstance(other, str) and other != own]
+
+
+async def client_burst(client: WebSocketRpcClient) -> object:
+    replies = await burst(client.channel, 500)
+    return [replies, (await client.other.recorded_numbers()).result]
+
+
+async def server_burst(client: WebSocketRpcClient) -> object:
+    await client.other.start_burst(count=500)
+    methods = cast("PeerMethods", client.channel.methods)
+    return [await eventually(client, "saved_result"), methods.recorded]
+
+
+async def big_messages(client: WebSocketRpcClient) -> object:
+    text = "x" * 1_000_000
+    await client.other.start_call(method="echo", arguments={"text": text})
+    return [
+        (await client.other.echo(text=text)).result == text,
+        await eventually(client, "saved_result") == text,
+    ]
+
+
+async def too_big_reply(client: WebSocketRpcClient) -> object:
+    return await end_of(client, client.other.echo(text="x" * 2_000_000))
+
+
+async def refused(client: WebSocketRpcClient) -> object:
+    return await end_of(client, client.other.refuse())
+
+
+async def unknown_method(client: WebSocketRpcClient) -> object:
+    return await end_of(client, client.other.missing())
+
+
+async def contradicting_result(client: WebSocketRpcClient) -> object:
+    return await end_of(client, client.other.invalid())
+
+
+async def refused_without_close(client: WebSocketRpcClient) -> object:
+    """The released server stops reading after an error of a method, and closes nothing."""
+    return [await error_of(client.call("refuse", timeout=0.5)), client.channel.isClosed()]
+
+
+async def server_sends_unknown_fields(client: WebSocketRpcClient) -> object:
+    request = {"method": "record", "arguments": {"number": 7}, "call_id": "x", "later": 1}
+    for message in ({"later": 1}, {"request": request, "later": 1}):
+        await client.other.send_raw(text=json.dumps(message))
+    await client.other.start_call(method="echo", arguments={"text": "still open"})
+    methods = cast("PeerMethods", client.channel.methods)
+    return [await eventually(client, "saved_result"), methods.recorded]
+
+
+async def server_sends_invalid_json(client: WebSocketRpcClient) -> object:
+    return await end_of(client, client.other.send_raw(text="{"))
+
+
+async def server_sends_no_rpc_message(client: WebSocketRpcClient) -> object:
+    return await end_of(client, client.other.send_raw(text='{"request": {"method": 1}}'))
+
+
+SCENARIOS: "dict[str, Callable[[WebSocketRpcClient], Awaitable[object]]]" = {
+    scenario.__name__: scenario
+    for scenario in (
+        calls,
+        callbacks,
+        nested_on_server,
+        nested_on_client,
+        keep_alive,
+        channel_ids,
+        client_burst,
+        server_burst,
+        big_messages,
+        too_big_reply,
+        refused,
+        unknown_method,
+        contradicting_result,
+        refused_without_close,
+        server_sends_unknown_fields,
+        server_sends_invalid_json,
+        server_sends_no_rpc_message,
+    )
+}
+
+
+async def run_client(options: argparse.Namespace) -> object:
+    settings: dict[str, Any] = {
+        "serializing_socket_cls": SOCKETS[options.frames],
+        "websocket_client_handler_cls": getattr(fastapi_websocket_rpc, options.transport),
+    }
+    if options.scenario == "reconnect":
+        for _ in range(2):
+            async with WebSocketRpcClient(
+                options.uri, retry_config={"wait": wait_fixed(0.05)}, **settings
+            ) as client:
+                await client.other.echo(text="connected")
+                print("connected", flush=True)
+                await client.channel.wait_until_closed()
+        return "reconnected"
+    async with WebSocketRpcClient(
+        options.uri,
+        PeerMethods(),
+        retry_config=False,
+        keep_alive=0.02 if options.scenario == "keep_alive" else 0,
+        **settings,
+    ) as client:
+        return await SCENARIOS[options.scenario](client)
+
+
+async def save_peer_id(channel: "RpcChannel") -> None:
+    methods = cast("PeerMethods", channel.methods)
+
+    async def save() -> None:
+        methods.peer_id = await channel.get_other_channel_id()
+
+    methods._start(save())  # noqa: SLF001 - a public method would be exposed to the peer.
+
+
+def run_server(options: argparse.Namespace) -> None:
+    app = FastAPI()
+    WebsocketRPCEndpoint(
+        PeerMethods(),
+        on_connect=[save_peer_id],
+        frame_type=WebSocketFrameType(options.frames),
+        serializing_socket_cls=SOCKETS[options.frames],
+        rpc_channel_get_remote_id=True,
+    ).register_route(app)
+    listener = socket.create_server(("127.0.0.1", options.port))
+    print(listener.getsockname()[1], flush=True)
+    config = uvicorn.Config(app, log_level="warning", lifespan="off")
+    uvicorn.Server(config).run(sockets=[listener])
+
+
+SOCKETS = {"text": JsonSerializingWebSocket, "binary": BinarySerializingWebSocket}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    server = commands.add_parser("server")
+    server.add_argument("--port", type=int, default=0)
+    client = commands.add_parser("client")
+    client.add_argument("scenario", choices=[*SCENARIOS, "reconnect"])
+    client.add_argument("uri")
+    client.add_argument("--transport", default="WebSocketsClientHandler")
+    for command in (server, client):
+        command.add_argument("--frames", choices=SOCKETS, default="text")
+    options = parser.parse_args()
+    if options.command == "server":
+        run_server(options)
+    else:
+        print(json.dumps(asyncio.run(run_client(options))), flush=True)
+
+
+if __name__ == "__main__":
+    main()

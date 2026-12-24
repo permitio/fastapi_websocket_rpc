@@ -98,6 +98,8 @@ ban-relative-imports = "all"
     "D", # Test names describe the behavior.
     "PLR2004", # Assert wire values directly.
 ]
+"tests/wire_compat_test.py" = ["S603"] # It runs uv and a script of this repository.
+"tests/wire_peer.py" = ["T201"] # The test reads the output of this script.
 "examples/**/*.py" = ["T201", "D"] # Executable snippets print their results.
 
 [tool.ty.rules]
@@ -108,6 +110,8 @@ error-on-warning = true
 
 [tool.pytest]
 testpaths = ["tests"]
+addopts = ["-m", "not wire_compat"]
+markers = ["wire_compat: installs the released package from PyPI to talk to this checkout"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "fixture-scope"
 filterwarnings = ["error"]

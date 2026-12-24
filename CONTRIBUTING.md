@@ -33,6 +33,14 @@ uv run --locked --all-extras coverage report
 pnpm run test
 ```
 
+Applications upgrade their servers and clients at different times. Check a change of the
+messages, of the replies or of how a connection ends against release 0.1.29. These tests
+install it from PyPI in an environment of its own and run it as the server and as the client.
+
+```sh
+uv run --locked --all-extras pytest -q -m wire_compat
+```
+
 To try the library interactively, run `uv run --locked --all-extras python
 examples/simple_server_example.py` in one terminal. Run `uv run --locked --all-extras
 python examples/simple_client_example.py` in a second terminal. Stop the server with Ctrl+C.
