@@ -46,8 +46,10 @@ it still does if the other side runs 0.1.x.
   value and `"str"` for text.
 - Annotate the method with `-> str` to keep the text for every caller, or with its real type to
   send the value to every caller.
-- Check what such methods return. JSON contains every field of a model or dataclass, also one
-  with `repr=False` that the text left out. Exclude a field with `Field(exclude=True)`.
+- Check what such methods return before you update both sides. JSON contains every field of a
+  model or dataclass, also one with `repr=False` that the text left out. Exclude a field of a
+  Pydantic model or Pydantic dataclass with `Field(exclude=True)`. This has no effect in a
+  standard dataclass, so return only the fields that the caller may see.
 - The side that runs the method logs one warning per connection when it sends text to an older
   peer. A caller gets no warning, because 0.1.x sends the same reply for `-> str`.
 
