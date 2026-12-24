@@ -41,6 +41,9 @@ the limit. The `websocket-client` transport has no such limit.
   0.1.29 the client tried again. A `retry` predicate no longer sees a cancellation.
 - Cancelling a connected client, also in `wait_on_reader()`, sends a close frame and does
   not wait for the answer of the server.
+- An error in the configuration ends the attempts and is raised at once: a URI that is not
+  valid, an unknown connection option such as `extra_headers`, or a missing extra. In 0.1.29
+  the client tried again forever.
 - `close()` in another task ends the attempts too. The task that connects gets
   `RpcChannelClosedException`.
 - If the connection closes while the `on_connect` callbacks run, they are cancelled and the

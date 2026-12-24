@@ -2,14 +2,21 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from inspect import isawaitable
 from socket import SHUT_RDWR
 from threading import Event, Lock
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
+from urllib.parse import urlsplit
 
-from tenacity import AsyncRetrying, retry_if_exception, wait_random_exponential
+from tenacity import (
+    AsyncRetrying,
+    retry_if_exception,
+    retry_if_exception_type,
+    wait_random_exponential,
+)
 from typing_extensions import override
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, InvalidURI
 from websockets.frames import Close, CloseCode
 
 from fastapi_websocket_rpc.logger import get_logger
@@ -75,6 +82,16 @@ def _first_close(closed: ConnectionClosed) -> Close:
     return closed.rcvd or Close(CloseCode.ABNORMAL_CLOSURE, "")
 
 
+def _check_uri(uri: str) -> None:
+    try:
+        parts = urlsplit(uri)
+        valid = parts.scheme in {"ws", "wss"} and bool(parts.hostname) and parts.port != 0
+    except ValueError as error:
+        raise InvalidURI(uri, "the host or the port is invalid") from error
+    if not valid:
+        raise InvalidURI(uri, "it needs the scheme ws or wss, and a host")
+
+
 def _wake_reader(connection: websocket.WebSocket) -> None:
     """End the reads of other threads, which closing the descriptor does not."""
     if (sock := connection.sock) is not None:
@@ -121,6 +138,7 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
     @override
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
         """Open a connection with websocket-client options."""
+        _check_uri(uri)
         socket_class = connect_kwargs.pop("class_", self._client.WebSocket)
         opening: list[websocket.WebSocket] = []
         abandoned = Event()
@@ -276,6 +294,7 @@ class WebSocketsClientHandler(SimpleWebSocket["Frame", "Frame"]):
     @override
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
         """Open an asyncio WebSocket connection."""
+        _check_uri(uri)
         self._websocket = await connect(uri, **connect_kwargs)
 
     @override
@@ -325,22 +344,6 @@ class WebSocketsClientHandler(SimpleWebSocket["Frame", "Frame"]):
 def isNotForbbiden(value: BaseException) -> bool:
     """Retry connection failures except HTTP 401 and 403 responses."""
     return _status_code(value) not in {401, 403}
-
-
-def _retry_errors_only(
-    retry: Callable[[RetryCallState], bool | Awaitable[bool]],
-) -> Callable[[RetryCallState], Awaitable[bool]]:
-    """Let cancellation end the attempts. Tenacity passes it to the predicate as a failure."""
-
-    async def predicate(state: RetryCallState) -> bool:
-        if state.outcome is not None and state.outcome.failed:
-            error = state.outcome.exception()
-            if not isinstance(error, Exception):
-                return False
-        decision = retry(state)
-        return decision if isinstance(decision, bool) else await decision
-
-    return predicate
 
 
 def _is_cancelled() -> bool:
@@ -393,6 +396,7 @@ class WebSocketRpcClient:
         self.ws: SimpleWebSocket[RpcMessage, object] | None = None
         self._channel: RpcChannel | None = None
         self._connecting: asyncio.Task[Self] | None = None
+        self._misconfigured = False
 
     @property
     def channel(self) -> RpcChannel:
@@ -402,6 +406,7 @@ class WebSocketRpcClient:
         return self._channel
 
     async def __connect__(self) -> Self:
+        self._misconfigured = True
         ws = self._serializing_socket_cls(self._websocket_client_handler_cls())
         channel = RpcChannel(
             self.methods, ws, default_response_timeout=self.default_response_timeout
@@ -412,8 +417,11 @@ class WebSocketRpcClient:
         try:
             await ws.connect(self.uri, **self.connect_kwargs)
         except Exception as error:
+            # An unknown option is a TypeError.
+            self._misconfigured = isinstance(error, (InvalidURI, TypeError))
             _warn_connection_failure(error)
             raise
+        self._misconfigured = False
         self.ws = ws
         self._channel = channel
         self._read_task = asyncio.create_task(self.reader())
@@ -478,9 +486,24 @@ class WebSocketRpcClient:
         if self.retry_config is False:
             return await self.__connect__()
         config = dict(self.retry_config)
-        if "retry" in config:
-            config["retry"] = _retry_errors_only(config["retry"])
+        config["retry"] = self._retry_if_useful(config.get("retry", retry_if_exception_type()))
         return await AsyncRetrying(**config)(self.__connect__)
+
+    def _retry_if_useful(
+        self, retry: Callable[[RetryCallState], bool | Awaitable[bool]]
+    ) -> Callable[[RetryCallState], Awaitable[bool]]:
+        """Let a cancellation or a configuration error end the attempts, whatever ``retry`` says."""
+
+        async def predicate(state: RetryCallState) -> bool:
+            if state.outcome is not None and state.outcome.failed:
+                # Tenacity passes a cancellation to the predicate as a failure.
+                cancelled = not isinstance(state.outcome.exception(), Exception)
+                if cancelled or self._misconfigured:
+                    return False
+            decision = retry(state)
+            return bool(await decision if isawaitable(decision) else decision)
+
+        return predicate
 
     async def __aenter__(self) -> Self:
         self._connecting = asyncio.create_task(self._connect())
