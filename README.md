@@ -142,8 +142,8 @@ each operation against the authenticated identity.
 See `websocket_server_example.py` in [examples][examples].
 
 Treat public methods on both peers as remotely callable. That includes inherited and
-synchronous methods, and callables in public attributes. Keep helpers separate, or start
-their names with an underscore.
+synchronous methods, and functions in public attributes. Keep helpers separate, or start
+their names with an underscore. Classes and other callable objects do not answer.
 
 Set the message size limit of the ASGI server, such as `--ws-max-size` of Uvicorn, to what
 your methods need. A decoded message takes several times its length in memory.

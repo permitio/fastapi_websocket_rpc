@@ -20,10 +20,10 @@ class NoResponse:
 class RpcMethodsBase:
     """Base class for methods exposed on a per-connection copy of this object.
 
-    The peer can call every public attribute that is callable, also an inherited or a
-    synchronous one, which runs before the call fails. Names that start with an underscore
-    are private, except the built-in ping and channel ID. Arguments are not checked against
-    the annotations of a method.
+    The peer can call every public attribute that is a function or a method, also in a
+    `functools.partial`, inherited or synchronous. A synchronous one runs before the call
+    fails. Names that start with an underscore are private, except the built-in ping and
+    channel ID. Arguments are not checked against the annotations of a method.
 
     The return annotation of a method decides its reply. Pydantic validates the returned
     value against it and `result_type` carries its name. Without an annotation, or with
