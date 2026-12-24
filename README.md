@@ -88,15 +88,16 @@ The return annotation of a method decides what the caller receives.
 
 Annotate every method if callers may run a version before 1.0. Without an annotation they
 get text, so `return a + b` sends `"3"` and `return None` sends `"None"`. The method's side
-then logs one warning per method. A 1.0 caller gets such text from a method on 0.1.x.
-It also gets text, with the `result_type` `"str"`, for a value that JSON cannot carry, such
-as `nan` or an object that is no model or dataclass. A client in another language gets
-values if its requests contain `"typed_results": true`.
+then logs a warning, once per method in each process. A 1.0 caller gets such text from a
+method on 0.1.x. It also gets text, with the `result_type` `"str"`, for a value that JSON
+cannot carry, such as `nan`, a list with `nan`, or an object that is no model or dataclass. A
+client in another language gets values if its requests contain `"typed_results": true`.
 
 The value of a model or dataclass contains every field, also one with `repr=False` that
-`str()` leaves out. Return only what the caller may see, or exclude a Pydantic field with
-`Field(exclude=True)`. `SecretStr` and private attributes of a model stay hidden. A model
-sends a field that is `nan` as `null`, with or without an annotation of the method.
+`str()` leaves out. Return only what the caller may see, or exclude a field of a Pydantic
+model or Pydantic dataclass with `Field(exclude=True)`. `SecretStr` and private attributes of a
+model stay hidden. A field that is `nan` in a Pydantic model or Pydantic dataclass arrives as
+`null`, with or without an annotation of the method.
 
 A string annotation that cannot be resolved at run time, such as a name imported under
 `TYPE_CHECKING`, sends the value as it is. If a value does not match its annotation, the
