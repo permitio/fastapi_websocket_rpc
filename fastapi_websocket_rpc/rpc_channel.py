@@ -149,9 +149,10 @@ def _cut_reason(reason: str) -> str:
 async def _run_application_code(
     function: Callable[..., Awaitable[object]], *args: object, **kwargs: object
 ) -> None:
-    """Await a method or a callback, which failed if it ends as cancelled on its own.
+    """Await a method or a callback and raise the error that made it fail.
 
-    Otherwise the task that runs it would end without an error, and nobody would notice.
+    That is the first one of a task group. Ending as cancelled on its own is an error too:
+    otherwise the task that runs it would end without one, and nobody would notice.
     """
     try:
         await function(*args, **kwargs)
@@ -160,6 +161,11 @@ async def _run_application_code(
         if task is None or task.cancelling():
             raise
         raise RpcException("A method or callback ended as cancelled.") from error
+    except ExceptionGroup as group:
+        first = _first_error(group)
+    else:
+        return
+    raise first
 
 
 def _first_error(group: ExceptionGroup[Exception]) -> Exception:

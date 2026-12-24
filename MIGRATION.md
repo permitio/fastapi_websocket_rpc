@@ -86,7 +86,8 @@ reply, so set a timeout. Each method logs this once per connection.
   an `on_disconnect` callback it does not wait, so two channels can close each other.
 - `close()` gives the transport 20 seconds, so a peer that never reads cannot hold it up.
 - When an `on_connect` callback fails, the others are cancelled. A method or callback that
-  ends as cancelled on its own counts as failed.
+  ends as cancelled on its own counts as failed. An `ExceptionGroup`, which
+  `asyncio.TaskGroup` raises, counts as its first error.
 - `get_other_channel_id()` raises `RpcChannelClosedException` if the channel closed before the
   ID arrived.
 - An `on_error` callback that fails is logged. It can raise `RpcRefusedError` to choose the

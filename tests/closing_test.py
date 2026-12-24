@@ -37,6 +37,10 @@ class Methods(RpcMethodsBase):
     async def refuse(self, reason: str, code: int = 1008) -> None:
         raise RpcRefusedError(reason, code)
 
+    async def refuse_in_a_task_group(self) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(self.refuse("no access"))
+
     async def fail(self) -> None:
         raise RuntimeError(PRIVATE)
 
@@ -178,6 +182,20 @@ async def test_broken_error_callback_keeps_the_original_refusal(
         await ws.send('{"request":{"method":"refuse","arguments":{"reason":"no access"}}}')
         assert await _closed_with(ws) == (1008, "no access")
     assert PRIVATE not in caplog.text
+
+
+async def test_refusal_in_a_task_group_is_a_refusal() -> None:
+    errors: list[Exception] = []
+
+    async def on_error(_channel: RpcChannel, error: Exception) -> None:
+        errors.append(error)
+
+    channel = RpcChannel(Methods(), Socket())
+    channel.register_error_handler([on_error])
+    with pytest.raises(RpcRefusedError):
+        await channel.on_message({"request": {"method": "refuse_in_a_task_group"}})
+    assert (channel.close_code, channel.close_reason) == (1008, "no access")
+    assert [type(error) for error in errors] == [RpcRefusedError]
 
 
 async def test_client_refuses_the_server_and_reports_the_error(run_server: Server) -> None:

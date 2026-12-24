@@ -18,6 +18,7 @@ from fastapi_websocket_rpc import (
     RpcMethodsBase,
     WebsocketRPCEndpoint,
 )
+from tests.channel_test import Socket
 
 if TYPE_CHECKING:
     from tests.conftest import Server
@@ -57,6 +58,12 @@ class Methods(RpcMethodsBase):
     async def wait_for_the_peer(self) -> None:
         self.started.set()
         await self.channel.other.never_answered()
+
+    async def call_twice_at_once(self) -> None:
+        self.started.set()
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(self.channel.other.never_answered())
+            tasks.create_task(self.channel.other.never_answered())
 
 
 class Endings:
@@ -98,6 +105,24 @@ async def test_too_big_message_closes_with_1009(
     assert endings.channels.empty()
     assert endings.errors == []
     assert "Traceback" not in caplog.text
+
+
+async def test_peer_that_left_ends_a_task_group_without_an_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    endings = Endings()
+    methods = Methods()
+    channel = RpcChannel(methods, Socket())
+    channel.register_error_handler([endings.on_error])
+    request = {"request": {"method": "call_twice_at_once"}}
+    running = asyncio.create_task(channel.on_message(request))
+    await asyncio.wait_for(methods.started.wait(), 3)
+    await asyncio.sleep(0.01)
+    await channel.on_disconnect()
+    with pytest.raises(RpcChannelClosedException):
+        await asyncio.wait_for(running, 3)
+    assert endings.errors == []
+    assert _logged(caplog) == []
 
 
 async def test_too_big_message_logs_one_warning(
