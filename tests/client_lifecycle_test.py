@@ -1,0 +1,421 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
+
+import pytest
+from tenacity import retry_if_exception, stop_after_attempt, wait_fixed, wait_none
+from typing_extensions import override
+from websockets.asyncio.server import serve
+from websockets.utils import accept_key
+
+from fastapi_websocket_rpc import (
+    ProxyEnabledWebSocketClientHandler,
+    RpcChannel,
+    WebSocketRpcClient,
+    WebSocketsClientHandler,
+)
+from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException, RpcRefusedError
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Awaitable, Callable
+
+    from websockets.asyncio.server import ServerConnection
+
+    Handler = type[WebSocketsClientHandler | ProxyEnabledWebSocketClientHandler]
+    Stop = Callable[[WebSocketRpcClient, asyncio.Task[object]], Awaitable[None]]
+
+AT_ONCE = 1
+both_handlers = pytest.mark.parametrize(
+    "handler", [WebSocketsClientHandler, ProxyEnabledWebSocketClientHandler]
+)
+
+
+class MutePeer:
+    """Accept TCP connections, and at most the opening handshake; never answer again."""
+
+    def __init__(self, *, handshake: bool) -> None:
+        self.uri = ""
+        self.reached = asyncio.Event()
+        self.closed = asyncio.Event()
+        self._handshake = handshake
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        request = await reader.readuntil(b"\r\n\r\n")
+        if self._handshake:
+            headers = dict(line.split(": ", 1) for line in request.decode().split("\r\n")[1:-2])
+            key = {name.lower(): value for name, value in headers.items()}["sec-websocket-key"]
+            writer.write(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                b"Connection: Upgrade\r\nSec-WebSocket-Accept: "
+                + accept_key(key).encode()
+                + b"\r\n\r\n"
+            )
+            await reader.readexactly(1)
+        self.reached.set()
+        try:
+            await reader.read()
+        except ConnectionError:
+            pass
+        finally:
+            self.closed.set()
+            writer.close()
+
+
+@asynccontextmanager
+async def mute_peer(*, handshake: bool) -> AsyncGenerator[MutePeer]:
+    peer = MutePeer(handshake=handshake)
+    async with await asyncio.start_server(peer.handle, "127.0.0.1", 0) as server:
+        peer.uri = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/ws"
+        yield peer
+
+
+@asynccontextmanager
+async def rpc_peer(handler: Callable[[ServerConnection], Awaitable[None]]) -> AsyncGenerator[str]:
+    async with serve(handler, "127.0.0.1", 0) as server:
+        yield f"ws://127.0.0.1:{next(iter(server.sockets)).getsockname()[1]}/ws"
+
+
+async def answer_ping(ws: ServerConnection, result: str = "pong") -> None:
+    request = json.loads(await ws.recv())["request"]
+    assert request["method"] == "_ping_"
+    response = {"result": result, "result_type": "str", "call_id": request["call_id"]}
+    await ws.send(json.dumps({"request": None, "response": response}))
+
+
+class UncheckedClient(WebSocketRpcClient):
+    """Connect to a peer that answers no RPC ping."""
+
+    @override
+    async def wait_on_rpc_ready(self) -> None:
+        pass
+
+
+async def cancel(_client: WebSocketRpcClient, connecting: asyncio.Task[object]) -> None:
+    connecting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await connecting
+
+
+async def close(client: WebSocketRpcClient, connecting: asyncio.Task[object]) -> None:
+    await client.close()
+    with pytest.raises(RpcChannelClosedException, match="closed while connecting"):
+        await connecting
+
+
+both_stops = pytest.mark.parametrize("stop", [cancel, close])
+
+
+def rpc_messages(caplog: pytest.LogCaptureFixture) -> list[str]:
+    records = [record for record in caplog.records if record.name.startswith("fastapi_ws_rpc")]
+    assert all(record.exc_info is None for record in records)
+    return [record.getMessage() for record in records]
+
+
+@both_stops
+@both_handlers
+@pytest.mark.parametrize("handshake", [False, True])
+async def test_stop_during_a_connection_attempt(
+    caplog: pytest.LogCaptureFixture, handler: Handler, stop: Stop, *, handshake: bool
+) -> None:
+    async with mute_peer(handshake=handshake) as peer:
+        client = WebSocketRpcClient(peer.uri, websocket_client_handler_cls=handler)
+        before = asyncio.all_tasks()
+        connecting = asyncio.create_task(client.__aenter__())
+        await peer.reached.wait()
+        peers = asyncio.all_tasks() - before - {connecting}
+        async with asyncio.timeout(AT_ONCE):
+            await stop(client, connecting)
+            await peer.closed.wait()
+        assert asyncio.all_tasks() - before - peers == set()
+    assert rpc_messages(caplog) == []
+
+
+@both_stops
+@pytest.mark.parametrize(
+    "retry_config",
+    [
+        {"wait": wait_fixed(60), "reraise": True},
+        {"wait": wait_fixed(60), "retry": retry_if_exception(lambda _error: True)},
+    ],
+)
+async def test_stop_between_connection_attempts(
+    caplog: pytest.LogCaptureFixture, stop: Stop, retry_config: dict[str, object]
+) -> None:
+    waiting = asyncio.Event()
+    client = WebSocketRpcClient(
+        "ws://127.0.0.1:1/ws",
+        retry_config={**retry_config, "before_sleep": lambda _state: waiting.set()},
+    )
+    before = asyncio.all_tasks()
+    connecting = asyncio.create_task(client.__aenter__())
+    await waiting.wait()
+    async with asyncio.timeout(AT_ONCE):
+        await stop(client, connecting)
+    assert asyncio.all_tasks() == before
+    assert len(rpc_messages(caplog)) == 1
+
+
+async def test_cancellation_ends_an_attempt_whatever_the_retry_predicate() -> None:
+    async def retry_everything(_state: object) -> bool:
+        return True
+
+    async with mute_peer(handshake=True) as peer:
+        client = WebSocketRpcClient(peer.uri, retry_config={"retry": retry_everything})
+        connecting = asyncio.create_task(client.__aenter__())
+        await peer.reached.wait()
+        async with asyncio.timeout(AT_ONCE):
+            await cancel(client, connecting)
+
+
+@both_handlers
+async def test_cancelled_close_releases_the_socket(handler: Handler) -> None:
+    async with mute_peer(handshake=True) as peer:
+        client = UncheckedClient(
+            peer.uri, retry_config=False, websocket_client_handler_cls=handler, keep_alive=60
+        )
+        before = asyncio.all_tasks()
+        await client.__aenter__()
+        closing = asyncio.create_task(client.close())
+        await peer.reached.wait()
+        async with asyncio.timeout(AT_ONCE):
+            await cancel(client, closing)
+            await peer.closed.wait()
+        assert client.channel.isClosed()
+        assert {task for task in asyncio.all_tasks() - before if "MutePeer" not in repr(task)} == (
+            set()
+        )
+
+
+@both_handlers
+async def test_connection_that_closes_during_on_connect_fails_at_once(
+    caplog: pytest.LogCaptureFixture, handler: Handler
+) -> None:
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def on_connect(_channel: RpcChannel) -> None:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    async def close_after_ping(ws: ServerConnection) -> None:
+        await answer_ping(ws)
+        await started.wait()
+
+    async with rpc_peer(close_after_ping) as uri:
+        client = WebSocketRpcClient(
+            uri, on_connect=[on_connect], retry_config=False, websocket_client_handler_cls=handler
+        )
+        before = asyncio.all_tasks()
+        with pytest.raises(RpcChannelClosedException):
+            async with asyncio.timeout(AT_ONCE):
+                await client.__aenter__()
+        assert cancelled.is_set()
+        assert {task for task in asyncio.all_tasks() - before if "client" in repr(task)} == set()
+    assert len(rpc_messages(caplog)) == 1
+
+
+async def test_closing_the_client_from_on_connect_fails_the_attempt() -> None:
+    async def on_connect(_channel: RpcChannel) -> None:
+        await client.close()
+
+    async def answer(ws: ServerConnection) -> None:
+        await answer_ping(ws)
+        await ws.wait_closed()
+
+    async with rpc_peer(answer) as uri:
+        client = WebSocketRpcClient(uri, on_connect=[on_connect])
+        with pytest.raises(RpcChannelClosedException, match="closed while connecting"):
+            async with asyncio.timeout(AT_ONCE):
+                await client.__aenter__()
+        assert client.channel.isClosed()
+
+
+@both_handlers
+@pytest.mark.parametrize("answer", [None, "not a pong"])
+async def test_failed_keep_alive_closes_the_connection(
+    caplog: pytest.LogCaptureFixture, handler: Handler, answer: str | None
+) -> None:
+    disconnected: list[RpcChannel] = []
+
+    async def on_disconnect(channel: RpcChannel) -> None:
+        await asyncio.sleep(0.01)
+        disconnected.append(channel)
+
+    async def stop_answering(ws: ServerConnection) -> None:
+        await answer_ping(ws)
+        if answer is not None:
+            await answer_ping(ws, answer)
+        await ws.wait_closed()
+
+    async with rpc_peer(stop_answering) as uri:
+        client = WebSocketRpcClient(
+            uri,
+            retry_config=False,
+            default_response_timeout=0.2,
+            on_disconnect=[on_disconnect],
+            keep_alive=0.01,
+            websocket_client_handler_cls=handler,
+        )
+        async with client, asyncio.timeout(AT_ONCE):
+            await client.wait_on_reader()
+            assert disconnected == [client.channel]
+        assert disconnected == [client.channel]
+    assert len(rpc_messages(caplog)) == 1
+    assert "keep-alive" in caplog.text
+
+
+@both_handlers
+async def test_lost_server_leaves_no_traceback(
+    caplog: pytest.LogCaptureFixture, handler: Handler
+) -> None:
+    unhandled: list[dict[str, object]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, ctx: unhandled.append(ctx))
+
+    async def drop(ws: ServerConnection) -> None:
+        await answer_ping(ws)
+        await ws.recv()
+        ws.transport.abort()
+
+    async with rpc_peer(drop) as uri:
+        client = WebSocketRpcClient(
+            uri, retry_config=False, keep_alive=0.01, websocket_client_handler_cls=handler
+        )
+        async with client, asyncio.timeout(AT_ONCE):
+            await client.wait_on_reader()
+    assert unhandled == []
+    assert len(rpc_messages(caplog)) == 1
+
+
+@pytest.mark.parametrize("failure", ["ping", "callback"])
+async def test_each_failed_attempt_logs_one_line(
+    caplog: pytest.LogCaptureFixture, failure: str
+) -> None:
+    attempts = 3
+
+    async def on_connect(_channel: RpcChannel) -> None:
+        raise LookupError("private")
+
+    async def answer(ws: ServerConnection) -> None:
+        await answer_ping(ws, "pong" if failure == "callback" else "private")
+        await ws.wait_closed()
+
+    async with rpc_peer(answer) as uri:
+        client = WebSocketRpcClient(
+            uri,
+            on_connect=[on_connect],
+            retry_config={
+                "wait": wait_none(),
+                "stop": stop_after_attempt(attempts),
+                "reraise": True,
+            },
+        )
+        with pytest.raises((LookupError, ValueError)):
+            await client.__aenter__()
+    messages = rpc_messages(caplog)
+    assert len(messages) == attempts
+    assert all("private" not in message for message in messages)
+
+
+@both_handlers
+async def test_attempt_refused_by_the_peer_logs_its_reason_once(
+    caplog: pytest.LogCaptureFixture, handler: Handler
+) -> None:
+    async def refuse(ws: ServerConnection) -> None:
+        await ws.recv()
+        await ws.close(1008, "not allowed")
+
+    async with rpc_peer(refuse) as uri:
+        client = WebSocketRpcClient(uri, retry_config=False, websocket_client_handler_cls=handler)
+        with pytest.raises(RpcChannelClosedException):
+            async with asyncio.timeout(AT_ONCE):
+                await client.__aenter__()
+        assert (client.channel.close_code, client.channel.close_reason) == (1008, "not allowed")
+    assert rpc_messages(caplog) == ["RPC connection closed (1008): not allowed"]
+
+
+@both_handlers
+async def test_refusal_from_on_connect_reaches_the_peer(
+    caplog: pytest.LogCaptureFixture, handler: Handler
+) -> None:
+    seen = asyncio.get_running_loop().create_future()
+
+    async def on_connect(_channel: RpcChannel) -> None:
+        raise RpcRefusedError("wrong server", code=4001)
+
+    async def answer(ws: ServerConnection) -> None:
+        await answer_ping(ws)
+        await ws.wait_closed()
+        seen.set_result((ws.close_code, ws.close_reason))
+
+    async with rpc_peer(answer) as uri:
+        client = WebSocketRpcClient(
+            uri, on_connect=[on_connect], retry_config=False, websocket_client_handler_cls=handler
+        )
+        with pytest.raises(RpcRefusedError):
+            await client.__aenter__()
+        assert await seen == (4001, "wrong server")
+    assert len(rpc_messages(caplog)) == 1
+
+
+@both_handlers
+@pytest.mark.parametrize("closed_by", ["peer", "keep-alive"])
+async def test_disconnect_callback_can_close_the_client(handler: Handler, closed_by: str) -> None:
+    closed = asyncio.Event()
+
+    async def on_disconnect(_channel: RpcChannel) -> None:
+        await client.close()
+        closed.set()
+
+    async def answer(ws: ServerConnection) -> None:
+        await answer_ping(ws)
+        if closed_by == "keep-alive":
+            await ws.wait_closed()
+
+    async with rpc_peer(answer) as uri:
+        client = WebSocketRpcClient(
+            uri,
+            retry_config=False,
+            default_response_timeout=0.1,
+            on_disconnect=[on_disconnect],
+            keep_alive=0.01,
+            websocket_client_handler_cls=handler,
+        )
+        async with asyncio.timeout(AT_ONCE), client:
+            await closed.wait()
+
+
+@both_handlers
+async def test_call_after_the_peer_left_raises_channel_closed(handler: Handler) -> None:
+    async with rpc_peer(answer_ping) as uri:
+        client = UncheckedClient(uri, retry_config=False, websocket_client_handler_cls=handler)
+        async with asyncio.timeout(AT_ONCE), client:
+            await client.ping()
+            for _ in range(3):
+                with pytest.raises(RpcChannelClosedException):
+                    await client.call("echo")
+
+
+async def test_ping_keeps_its_wire_format() -> None:
+    received = asyncio.get_running_loop().create_future()
+
+    async def record(ws: ServerConnection) -> None:
+        message = json.loads(await ws.recv())
+        received.set_result(message)
+        call_id = message["request"]["call_id"]
+        await ws.send(
+            f'{{"response":{{"result":"pong","result_type":"str","call_id":"{call_id}"}}}}'
+        )
+        await ws.wait_closed()
+
+    async with rpc_peer(record) as uri, WebSocketRpcClient(uri, retry_config=False):
+        message = await received
+    call_id = message["request"].pop("call_id")
+    assert isinstance(call_id, str)
+    assert message == {"request": {"method": "_ping_", "arguments": {}}, "response": None}

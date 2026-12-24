@@ -12,6 +12,7 @@ from websockets.exceptions import ConnectionClosedError, InvalidURI
 from fastapi_websocket_rpc import (
     ProxyEnabledWebSocketClientHandler,
     RpcMethodsBase,
+    WebSocketRpcClient,
     WebsocketRPCEndpoint,
     WebSocketsClientHandler,
 )
@@ -32,9 +33,12 @@ async def test_warning_reports_failure_without_connection_details(
     transport = handler()
     with pytest.raises(RuntimeError, match="connect"):
         await transport.send("test")
+    uri = f"unsupported://host/path?key={private}"
+    client = WebSocketRpcClient(uri, retry_config=False, websocket_client_handler_cls=handler)
     with pytest.raises((ValueError, InvalidURI)):
-        await transport.connect(f"unsupported://host/path?key={private}")
-    assert caplog.records[-1].levelno == logging.WARNING
+        await client.__aenter__()
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
     assert "RPC connection failed" in caplog.text
     assert private not in caplog.text
 

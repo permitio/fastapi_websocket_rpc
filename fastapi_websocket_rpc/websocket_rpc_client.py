@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from socket import SHUT_RDWR
-from threading import Event
+from threading import Event, Lock
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 from tenacity import AsyncRetrying, retry_if_exception, wait_random_exponential
@@ -15,21 +15,24 @@ from websockets.frames import Close, CloseCode
 from fastapi_websocket_rpc.logger import get_logger
 from fastapi_websocket_rpc.rpc_channel import (
     DEFAULT_TIMEOUT,
+    INTERNAL_ERROR,
     MAX_CLOSE_REASON_BYTES,
     OnConnectCallback,
     OnDisconnectCallback,
     OnErrorCallback,
     RpcCaller,
     RpcChannel,
+    RpcChannelClosedException,
     Timeout,
 )
 from fastapi_websocket_rpc.rpc_methods import PING_RESPONSE, RpcMethodsBase
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket, SimpleWebSocket
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable
 
     import websocket
+    from tenacity import RetryCallState
 
     from fastapi_websocket_rpc.schemas import RpcMessage, RpcResponse
     from fastapi_websocket_rpc.simplewebsocket import Frame, Transport
@@ -72,6 +75,13 @@ def _first_close(closed: ConnectionClosed) -> Close:
     return closed.rcvd or Close(CloseCode.ABNORMAL_CLOSURE, "")
 
 
+def _wake_reader(connection: websocket.WebSocket) -> None:
+    """End the reads of other threads, which closing the descriptor does not."""
+    if (sock := connection.sock) is not None:
+        with suppress(OSError):
+            sock.shutdown(SHUT_RDWR)
+
+
 class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
     """Run the optional synchronous websocket-client transport off the event loop."""
 
@@ -85,7 +95,7 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self._client = websocket
         self._websocket: websocket.WebSocket | None = None
         self._close: Close | None = None
-        self._closing = False
+        self._close_known = False
         self._ended = Event()
         self._idle = Event()
         self._idle.set()
@@ -111,21 +121,47 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
     @override
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
         """Open a connection with websocket-client options."""
-        try:
-            self._websocket = await asyncio.to_thread(
-                self._client.create_connection, uri, **connect_kwargs
+        socket_class = connect_kwargs.pop("class_", self._client.WebSocket)
+        opening: list[websocket.WebSocket] = []
+        abandoned = Event()
+        lock = Lock()
+
+        class OpeningWebSocket(socket_class):
+            def __init__(self, **options: Any) -> None:
+                super().__init__(**options)
+                opening.append(self)
+
+        def open_connection() -> websocket.WebSocket:
+            connection = self._client.create_connection(
+                uri, class_=OpeningWebSocket, **connect_kwargs
             )
-        except Exception as error:
-            _warn_connection_failure(error)
+            with lock:
+                if abandoned.is_set():
+                    connection.shutdown()
+            return connection
+
+        try:
+            self._websocket = await asyncio.to_thread(open_connection)
+        except asyncio.CancelledError:
+            # The thread cannot be cancelled: end its handshake, or the connection it opened.
+            with lock:
+                abandoned.set()
+                for connection in opening:
+                    _wake_reader(connection)
+                    if connection.connected:
+                        connection.shutdown()
             raise
 
     @override
     async def send(self, msg: Frame) -> None:
         """Send one text or binary frame."""
-        if isinstance(msg, bytes):
-            await asyncio.to_thread(self._connection.send_binary, msg)
-        else:
-            await asyncio.to_thread(self._connection.send, msg)
+        connection = self._connection
+        opcodes = self._client.ABNF
+        opcode = opcodes.OPCODE_BINARY if isinstance(msg, bytes) else opcodes.OPCODE_TEXT
+        try:
+            await asyncio.to_thread(connection.send, msg, opcode)
+        except (self._client.WebSocketConnectionClosedException, OSError) as error:
+            raise RpcChannelClosedException("The WebSocket connection is closed.") from error
 
     @override
     async def recv(self) -> Frame | None:
@@ -134,9 +170,14 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         if self._ended.is_set():
             return None
         frame = await asyncio.to_thread(self._read, connection)
-        if frame is None and self._close is not None and not self._closing:
-            _warn_connection_closed(self._close)
+        if frame is None:
+            self._report_close()
         return frame
+
+    def _report_close(self) -> None:
+        if self._close is not None and not self._close_known:
+            self._close_known = True
+            _warn_connection_closed(self._close)
 
     def _read(self, connection: websocket.WebSocket) -> Frame | None:
         """Block until the next frame. Release the socket when there is none."""
@@ -178,18 +219,16 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         """Close the connection. A peer that does not answer is dropped after 3 seconds."""
         connection = self._websocket
         if connection is None or self._close is not None:
+            self._report_close()
             return
-        self._closing = True
+        self._close_known = True
         self._close = Close(code, reason)
         try:
             with suppress(TimeoutError):
                 async with asyncio.timeout(CLOSE_TIMEOUT):
                     await asyncio.to_thread(self._finish, connection, self._close)
         finally:
-            # Closing the descriptor does not wake a thread that reads from it.
-            if (sock := connection.sock) is not None:
-                with suppress(OSError):
-                    sock.shutdown(SHUT_RDWR)
+            _wake_reader(connection)
             if self._idle.is_set():
                 connection.shutdown()
 
@@ -237,45 +276,76 @@ class WebSocketsClientHandler(SimpleWebSocket["Frame", "Frame"]):
     @override
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
         """Open an asyncio WebSocket connection."""
-        try:
-            self._websocket = await connect(uri, **connect_kwargs)
-        except Exception as error:
-            _warn_connection_failure(error)
-            raise
+        self._websocket = await connect(uri, **connect_kwargs)
 
     @override
     async def send(self, msg: Frame) -> None:
         """Send one text or binary frame."""
-        await self._connection.send(msg)
+        try:
+            await self._connection.send(msg)
+        except ConnectionClosed as error:
+            raise RpcChannelClosedException("The WebSocket connection is closed.") from error
 
     @override
     async def recv(self) -> Frame | None:
         """Read one frame or return None once the connection is closed."""
-        connection = self._connection
         try:
-            return await connection.recv()
+            return await self._connection.recv()
         except ConnectionClosed as closed:
-            if not self._close_known:
-                self._close_known = True
-                close = _first_close(closed)
-                if close is closed.sent and close.code == CloseCode.MESSAGE_TOO_BIG:
-                    protocol = connection.protocol
-                    limit = protocol.max_message_size or protocol.max_fragment_size
-                    close = Close(close.code, f"a message is over max_size, {limit} bytes")
-                _warn_connection_closed(close)
+            self._report_close(closed)
             return None
+
+    def _report_close(self, closed: ConnectionClosed) -> None:
+        if self._close_known:
+            return
+        self._close_known = True
+        close = _first_close(closed)
+        if close is closed.sent and close.code == CloseCode.MESSAGE_TOO_BIG:
+            protocol = self._connection.protocol
+            limit = protocol.max_message_size or protocol.max_fragment_size
+            close = Close(close.code, f"a message is over max_size, {limit} bytes")
+        _warn_connection_closed(close)
 
     @override
     async def close(self, code: int = 1000, reason: str = "") -> None:
         """Close the connection if it was opened."""
-        if self._websocket is not None:
-            self._close_known = True
+        if self._websocket is None:
+            return
+        if (closed := self._closed) is not None:
+            self._report_close(closed)
+            return
+        self._close_known = True
+        try:
             await self._websocket.close(code, reason)
+        except asyncio.CancelledError:
+            self._websocket.transport.abort()
+            raise
 
 
 def isNotForbbiden(value: BaseException) -> bool:
     """Retry connection failures except HTTP 401 and 403 responses."""
     return _status_code(value) not in {401, 403}
+
+
+def _retry_errors_only(
+    retry: Callable[[RetryCallState], bool | Awaitable[bool]],
+) -> Callable[[RetryCallState], Awaitable[bool]]:
+    """Let cancellation end the attempts. Tenacity passes it to the predicate as a failure."""
+
+    async def predicate(state: RetryCallState) -> bool:
+        if state.outcome is not None and state.outcome.failed:
+            error = state.outcome.exception()
+            if not isinstance(error, Exception):
+                return False
+        decision = retry(state)
+        return decision if isinstance(decision, bool) else await decision
+
+    return predicate
+
+
+def _is_cancelled() -> bool:
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
 
 
 class WebSocketRpcClient:
@@ -321,6 +391,7 @@ class WebSocketRpcClient:
         self._websocket_client_handler_cls = websocket_client_handler_cls
         self.ws: SimpleWebSocket[RpcMessage, object] | None = None
         self._channel: RpcChannel | None = None
+        self._connecting: asyncio.Task[Self] | None = None
 
     @property
     def channel(self) -> RpcChannel:
@@ -330,34 +401,106 @@ class WebSocketRpcClient:
         return self._channel
 
     async def __connect__(self) -> Self:
-        self.ws = self._serializing_socket_cls(self._websocket_client_handler_cls())
-        await self.ws.connect(self.uri, **self.connect_kwargs)
+        ws = self._serializing_socket_cls(self._websocket_client_handler_cls())
+        channel = RpcChannel(
+            self.methods, ws, default_response_timeout=self.default_response_timeout
+        )
+        channel.register_connect_handler(self._on_connect)
+        channel.register_disconnect_handler(self._on_disconnect)
+        channel.register_error_handler(self._on_error)
         try:
-            self._channel = RpcChannel(
-                self.methods, self.ws, default_response_timeout=self.default_response_timeout
-            )
-            self.channel.register_connect_handler(self._on_connect)
-            self.channel.register_disconnect_handler(self._on_disconnect)
-            self.channel.register_error_handler(self._on_error)
-            self._read_task = asyncio.create_task(self.reader())
-            await self.wait_on_rpc_ready()
-            self._start_keep_alive_task()
-            await self.channel.on_connect()
-        except BaseException:
-            await self.close()
+            await ws.connect(self.uri, **self.connect_kwargs)
+        except Exception as error:
+            _warn_connection_failure(error)
+            raise
+        self.ws = ws
+        self._channel = channel
+        self._read_task = asyncio.create_task(self.reader())
+        try:
+            await self._set_up(channel)
+        except asyncio.CancelledError:
+            await self._abort()
+            raise
+        except Exception as error:
+            await self._fail(channel, error)
             raise
         return self
 
-    async def __aenter__(self) -> Self:
+    async def _set_up(self, channel: RpcChannel) -> None:
+        """Wait for the RPC ping and the connect callbacks while the connection lasts."""
+
+        async def get_ready() -> None:
+            await self.wait_on_rpc_ready()
+            self._start_keep_alive_task()
+            await channel.on_connect()
+
+        ready = asyncio.create_task(get_ready())
+        closed = asyncio.create_task(channel.wait_until_closed())
+        try:
+            await asyncio.wait({ready, closed}, return_when=asyncio.FIRST_COMPLETED)
+            if closed.done():
+                raise RpcChannelClosedException("The connection closed before it was ready.")
+            ready.result()
+        finally:
+            ready.cancel()
+            closed.cancel()
+            await asyncio.gather(ready, closed, return_exceptions=True)
+
+    async def _fail(self, channel: RpcChannel, error: Exception) -> None:
+        """Close after a failed attempt and make sure that it logs one line."""
+        lost = (
+            channel.isClosed()
+            or channel.socket.close_code is not None
+            or isinstance(error, RpcChannelClosedException)
+        )
+        if not lost:
+            await channel.close_after(error)
+        await self.close()
+        if lost and (channel.close_code is None or channel.close_code in NORMAL_CLOSE_CODES):
+            _warn_connection_failure(error)
+
+    async def _abort(self) -> None:
+        """Close without waiting for the answer of the peer."""
+        try:
+            if self.ws is not None:
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(0):
+                        await self.ws.close()
+        finally:
+            await self.close()
+
+    async def _connect(self) -> Self:
         if self.retry_config is False:
             return await self.__connect__()
-        return await AsyncRetrying(**self.retry_config)(self.__connect__)
+        config = dict(self.retry_config)
+        if "retry" in config:
+            config["retry"] = _retry_errors_only(config["retry"])
+        return await AsyncRetrying(**config)(self.__connect__)
+
+    async def __aenter__(self) -> Self:
+        self._connecting = asyncio.create_task(self._connect())
+        try:
+            return await self._connecting
+        except asyncio.CancelledError:
+            if _is_cancelled():
+                await self._abort()
+                raise
+            raise RpcChannelClosedException("The client was closed while connecting.") from None
+        finally:
+            self._connecting = None
 
     async def __aexit__(self, *args: object) -> None:
         await self.close()
 
     async def close(self) -> None:
-        """Close the transport and stop background work on all exit paths."""
+        """Close the transport and stop background work on all exit paths.
+
+        A connection attempt in another task ends with RpcChannelClosedException.
+        """
+        connecting = self._connecting
+        if connecting is not None and connecting is not asyncio.current_task():
+            connecting.cancel()
+            await asyncio.wait({connecting})
         try:
             if self._channel is not None:
                 await self._channel.close()
@@ -389,12 +532,21 @@ class WebSocketRpcClient:
             await self.channel.serve()
         finally:
             self._cancel_keep_alive_task()
-            await self.channel.close()
+            # A disconnect callback that closes the client joins this task: do not join it back.
+            if not (_is_cancelled() and self.channel.isClosed()):
+                await self.channel.close()
 
     async def _keep_alive(self) -> None:
-        while True:
-            await asyncio.sleep(self._keep_alive_interval)
-            await self.ping()
+        try:
+            while True:
+                await asyncio.sleep(self._keep_alive_interval)
+                await self.ping()
+        except RpcChannelClosedException:
+            # The reader reports how the connection ended.
+            return
+        except Exception as error:  # noqa: BLE001 - any failure ends the connection.
+            get_logger("RPC_CLIENT").warning(f"RPC keep-alive failed ({type(error).__name__})")
+            await self.channel.close(INTERNAL_ERROR, "keep-alive failed")
 
     async def wait_on_rpc_ready(self) -> None:
         """Reject a connected socket that never acknowledges an RPC ping."""

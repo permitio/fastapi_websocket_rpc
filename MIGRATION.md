@@ -38,6 +38,19 @@ The client logs one warning when a connection is lost or closed with an error co
 the code and the reason. For a message over `max_size` the code is 1009 and the warning gives
 the limit. The `websocket-client` transport has no such limit.
 
+- Cancelling `async with WebSocketRpcClient(...)` ends the connection attempts at once. In
+  0.1.29 the client tried again. A `retry` predicate no longer sees a cancellation.
+- `close()` in another task ends the attempts too. The task that connects gets
+  `RpcChannelClosedException`.
+- If the connection closes while the `on_connect` callbacks run, they are cancelled and the
+  attempt fails with `RpcChannelClosedException`.
+- A failed keep-alive ping closes the connection with 1011. The ping fails after
+  `default_response_timeout`. Without that option it waits for the reply.
+- A call on a lost connection raises `RpcChannelClosedException` with both transports, not
+  the exception of the WebSocket library.
+- Each failed attempt logs one warning without a traceback. The transports log nothing when
+  `connect` fails.
+
 ## Error handling
 
 The client and endpoint accept `on_error=[callback]`. Use an async callback that takes
