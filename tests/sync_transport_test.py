@@ -189,6 +189,21 @@ async def test_peer_that_answers_no_ping_ends_the_connection() -> None:
         await peer.closed.wait()
 
 
+async def test_ping_finds_a_peer_that_froze_during_a_send() -> None:
+    transport = ProxyEnabledWebSocketClientHandler()
+    async with mute_peer(handshake=True) as peer:
+        await transport.connect(peer.uri, ping_interval=0.1, ping_timeout=0.1)
+        with peer.paused():
+            sending = asyncio.create_task(transport.send("x" * 10_000_000))
+            reading = asyncio.create_task(transport.recv())
+            done, _ = await asyncio.wait({reading}, timeout=2)
+            await transport.close()
+            with pytest.raises(RpcChannelClosedException):
+                await sending
+        assert done
+        assert (transport.close_code, transport.close_reason) == (1011, "keepalive ping timeout")
+
+
 async def test_closing_transport_sends_no_ping(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(websocket_rpc_client, "CLOSE_TIMEOUT", 0.4)
     pings = 0

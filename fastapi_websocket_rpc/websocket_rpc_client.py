@@ -286,13 +286,16 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self, connection: websocket.WebSocket, interval: float, timeout: float | None
     ) -> None:
         """End the connection when the peer sends nothing after a ping."""
+        sending: asyncio.Future[None] | None = None
         while True:
             await asyncio.sleep(interval)
             if self.close_code is not None:
                 return
             self._heard.clear()
             asked = asyncio.get_running_loop().time()
-            await self._in_thread(self._send_ping, connection)
+            # A peer that froze during a send leaves no room for the ping either.
+            if sending is None or sending.done():
+                sending = self._in_thread(self._send_ping, connection)
             try:
                 async with asyncio.timeout(timeout):
                     await self._heard.wait()
