@@ -10,6 +10,18 @@ Use Pydantic 2 models for structured values. Replace `parse_obj(data)` with
 `model_validate(data)` and use `model_dump(mode="json")` for JSON-compatible dictionaries.
 Check the dependency ranges and optional extras in [pyproject.toml](pyproject.toml).
 
+## Return annotations
+
+A reply carries the same `result` and `result_type` as in 0.1.29. The
+[README](README.md#annotate-what-a-method-returns) lists them for each kind of annotation.
+A value that does not match its annotation closes the connection. In 0.1.29 the caller
+waited for a reply that never came.
+
+String annotations now work for every type, also under `from __future__ import annotations`.
+In 0.1.29, one that names a model, a `typing` name or a `TYPE_CHECKING`-only import ended
+the connection, and `-> "str"` sent no reply for a value of another type. They still carry
+the `result_type` `"unknown-type"`.
+
 ## Client connections
 
 The default transport uses the asyncio client in `websockets`. Replace `extra_headers`

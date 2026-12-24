@@ -68,6 +68,29 @@ asyncio.run(main())
 In a second terminal, run `uv run python client.py`. It prints `Hello, Ada!` and
 closes the connection. Stop the server with Ctrl+C.
 
+## Annotate what a method returns
+
+The return annotation of a method decides what the caller receives. Without one, the
+result is converted with `str()`, so `return a + b` sends `"3"` and `return None` sends
+`"None"`.
+
+| Annotation | `result` | `result_type` |
+| --- | --- | --- |
+| none | `str(value)` | `"str"` |
+| `-> str` | `str(value)` | `"str"` |
+| `-> bool`, `-> int`, `-> dict[str, int]` | the validated value | `"bool"`, `"int"`, `"dict"` |
+| `-> None` | `null` | `"unknown-type"` |
+| `-> Model` (Pydantic) | the fields of the model | the class name |
+| `-> list[Model]` | a list of them | `"list"` |
+| `-> Any` | the value as it is | `"Any"` |
+| `-> Optional[int]`, `-> int \| None` | the validated value or `null` | depends on the Python version |
+| `-> "Model"`, or any annotation under `from __future__ import annotations` | as for the same annotation without quotes | `"unknown-type"` |
+
+A string annotation that cannot be resolved at run time, such as a name imported under
+`TYPE_CHECKING`, sends the value as it is. If a value does not match its annotation, the
+connection closes with code 1011. The caller should rely on `result`. `result_type` is
+informative.
+
 ## Call back from the server
 
 Give the client its own `RpcMethodsBase` subclass with an async method such as
