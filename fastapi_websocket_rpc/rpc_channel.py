@@ -54,7 +54,7 @@ class RpcException(Exception):
 
 
 class RpcChannelClosedException(RpcException):
-    """The channel closed before a response arrived."""
+    """The channel closed before the message was sent or its reply arrived."""
 
 
 def _check_close_code(code: int) -> None:
@@ -223,6 +223,14 @@ class _Backlog:
 
 class RpcChannel:
     """Dispatch local methods and correlate responses for a single WebSocket connection.
+
+    Args:
+        methods: Methods the peer may call. The channel works on a copy of the object.
+        socket: Transport of RPC messages, such as a JsonSerializingWebSocket.
+        channel_id: ID of this side, random by default.
+        default_response_timeout: Seconds a call waits for its reply, None for no limit.
+        sync_channel_id: Ask the peer for its ID, for get_other_channel_id.
+        **kwargs: Values for the context property.
 
     Attributes:
         close_code: WebSocket status code the connection ended with. None while it is open,
@@ -696,5 +704,15 @@ class RpcChannel:
         args: Mapping[str, object] | None = None,
         timeout: Timeout = DEFAULT_TIMEOUT,
     ) -> RpcResponse[Any]:
-        """Call a peer method and wait for the correlated response."""
+        """Call a peer method and wait for the correlated response.
+
+        Args:
+            name: Method of the peer.
+            args: Its keyword arguments.
+            timeout: Seconds to wait, None for no deadline, or the channel default.
+
+        Raises:
+            TimeoutError: The deadline expired. The peer may still run the method.
+            RpcChannelClosedException: The channel closed before the reply.
+        """
         return await self.wait_for_response(await self.async_call(name, args), timeout=timeout)

@@ -352,7 +352,26 @@ def _is_cancelled() -> bool:
 
 
 class WebSocketRpcClient:
-    """Connect to an RPC endpoint and optionally expose local methods to the peer."""
+    """Connect to an RPC endpoint and optionally expose local methods to the peer.
+
+    Enter it with ``async with``. Callbacks are async and take the channel.
+
+    Args:
+        uri: WebSocket URL of the endpoint.
+        methods: Methods the server may call.
+        retry_config: Arguments of tenacity.AsyncRetrying. False makes a single attempt. By
+            default the client tries until it connects, except after HTTP 401 or 403. An
+            error in the configuration always ends the attempts.
+        default_response_timeout: Seconds a call waits for its reply, None for no limit.
+        on_connect: Callbacks for a new connection. One that fails ends the attempt.
+        on_disconnect: Callbacks that run once when a connection ended.
+        on_error: Callbacks for the error of a failed message, which they also take.
+        keep_alive: Seconds between RPC pings, 0 for none. A failed one closes the connection.
+        serializing_socket_cls: Encodes and decodes the messages on top of the transport.
+        websocket_client_handler_cls: Transport, WebSocketsClientHandler by default.
+        **kwargs: Options for the connect call of the transport's library, such as
+            additional_headers for websockets and header for websocket-client.
+    """
 
     DEFAULT_RETRY_CONFIG: ClassVar[dict[str, Any]] = {
         "wait": wait_random_exponential(min=0.1, max=120),
@@ -630,7 +649,7 @@ class WebSocketRpcClient:
         args: Mapping[str, object] | None = None,
         timeout: Timeout = DEFAULT_TIMEOUT,
     ) -> RpcResponse[Any]:
-        """Call a method and wait for its response using the configured timeout."""
+        """Call a method of the server and wait for its response, as RpcChannel.call does."""
         return await self.channel.call(name, args, timeout=timeout)
 
     @property

@@ -113,7 +113,21 @@ class WebSocketSimplifier(SimpleWebSocket["Frame", "Frame"]):
 
 
 class WebsocketRPCEndpoint:
-    """Serve RPC methods over FastAPI WebSocket routes."""
+    """Serve RPC methods over FastAPI WebSocket routes.
+
+    Callbacks are async and take the channel of the connection.
+
+    Args:
+        methods: Methods the clients may call. Each connection gets a copy of the object.
+        manager: Tracks the open connections, a new ConnectionManager by default.
+        on_disconnect: Callbacks that run once when a connection ended.
+        on_connect: Callbacks for a new connection. One that fails ends it.
+        frame_type: WebSocket frames to send and to accept.
+        serializing_socket_cls: Encodes and decodes the messages on top of the transport.
+        rpc_channel_get_remote_id: Ask each client for its channel ID, for
+            RpcChannel.get_other_channel_id.
+        on_error: Callbacks for the error of a failed message, which they also take.
+    """
 
     def __init__(
         self,
@@ -163,8 +177,9 @@ class WebsocketRPCEndpoint:
 
         Args:
             websocket: FastAPI WebSocket to accept.
-            client_id: Optional client identifier supplied by the route.
-            **kwargs: Connection options and context values for RpcChannel.
+            client_id: Optional client identifier for the context of the channel.
+            **kwargs: Options of RpcChannel, such as default_response_timeout. Any other
+                name is a value for its context.
         """
         try:
             await self.manager.connect(websocket)
