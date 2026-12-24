@@ -1,0 +1,82 @@
+"""Public type contract for serving and calling RPC methods in an application."""
+
+from typing import TYPE_CHECKING, Any, assert_type
+
+from fastapi_websocket_rpc import (
+    RpcChannel,
+    RpcMethodsBase,
+    RpcRefusedError,
+    WebSocketFrameType,
+    WebSocketRpcClient,
+    WebsocketRPCEndpoint,
+)
+from fastapi_websocket_rpc.rpc_channel import RpcPromise
+from fastapi_websocket_rpc.schemas import RpcResponse
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI, WebSocket
+
+
+class Calculator(RpcMethodsBase):
+    async def add(self, a: int, b: int) -> int:
+        return a + b
+
+    async def add_on_peer(self, a: int, b: int) -> int:
+        assert_type(self.channel, RpcChannel)
+        response = await self.channel.other.add(a=a, b=b)
+        return int(response.result)
+
+    async def refuse(self) -> None:
+        raise RpcRefusedError("not allowed", code=1008)
+
+
+async def on_connect(channel: RpcChannel) -> None:
+    if "user" not in channel.context:
+        await channel.close(1008, "no user")
+
+
+async def on_disconnect(channel: RpcChannel) -> None:
+    assert_type(channel.close_code, int | None)
+    assert_type(channel.close_reason, str | None)
+
+
+async def on_error(channel: RpcChannel, error: Exception) -> None:
+    await channel.close(1011, type(error).__name__)
+
+
+def serve(app: "FastAPI") -> None:
+    endpoint = WebsocketRPCEndpoint(
+        Calculator(),
+        on_connect=[on_connect],
+        on_disconnect=[on_disconnect],
+        on_error=[on_error],
+        frame_type=WebSocketFrameType.Binary,
+    )
+    endpoint.register_route(app, "/ws")
+    endpoint.register_connect_handler([on_connect])
+    endpoint.register_disconnect_handler([on_disconnect])
+    endpoint.register_error_handler([on_error])
+
+    @app.websocket("/users/{user}")
+    async def connect(websocket: "WebSocket", user: str) -> None:
+        await endpoint.main_loop(websocket, user=user)
+
+
+async def call(uri: str) -> None:
+    async with WebSocketRpcClient(
+        uri,
+        Calculator(),
+        default_response_timeout=5,
+        on_connect=[on_connect],
+        on_disconnect=[on_disconnect],
+        on_error=[on_error],
+        keep_alive=10,
+        additional_headers={"Authorization": "Bearer token"},
+    ) as client:
+        assert_type(client, WebSocketRpcClient)
+        assert_type(client.channel, RpcChannel)
+        assert_type(await client.other.add(a=1, b=2), RpcResponse[Any])
+        assert_type(await client.call("add", {"a": 1, "b": 2}, timeout=None), RpcResponse[Any])
+        promise = await client.channel.async_call("add", {"a": 1, "b": 2})
+        assert_type(promise, RpcPromise)
+        assert_type(await client.channel.wait_for_response(promise, timeout=1), RpcResponse[Any])
