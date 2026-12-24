@@ -55,6 +55,39 @@ the limit. The `websocket-client` transport has no such limit.
 - Each failed attempt logs one warning without a traceback. The transports log nothing when
   `connect` fails.
 
+## Calls and timeouts
+
+- A call that gets no reply in time raises `TimeoutError`. In 0.1.29 it raised
+  `RpcChannelClosedException`, which now only means that the connection ended. Catch both
+  where you handled a slow peer.
+- `client.call(name, args)` without `timeout` uses `default_response_timeout`, like
+  `client.other` and `RpcChannel.call`. In 0.1.29 it waited without a limit. Pass
+  `timeout=None` for a call that may take longer.
+- An attempt to connect fails with `TimeoutError` when the server answers none of the first
+  pings. In 0.1.29 the client went on as if connected.
+- `RpcChannelClosedException` is an `RpcException`, so `except RpcException` catches it too.
+
+## Names and attributes
+
+- `client.channel` before the client connected, and `channel` of a methods object that serves
+  no connection, raise `RuntimeError`. They were `None`.
+- `get_other_channel_id()` raises `RuntimeError` on a channel without `sync_channel_id=True`.
+  In 0.1.29 it waited for an ID that never came.
+- The `client_id` given to `WebsocketRPCEndpoint.main_loop` is in `channel.context`.
+- The socket given to `RpcChannel`, and a transport class, must derive from `SimpleWebSocket`.
+  The channel reads its `close_code`, `close_reason` and `received_size`.
+- The client and the endpoint copy the lists of callbacks. Adding to your list later has no
+  effect.
+- `OnConnectCallback`, `OnDisconnectCallback` and `OnErrorCallback` are types, no longer
+  functions.
+- `EXPOSED_BUILT_IN_METHODS` is a `frozenset`, so you cannot add methods to it.
+- These names are gone: `requests`, `responses` and `logerror` of `WebSocketRpcClient`,
+  `is_pydantic_pre_v2` in `utils`, `LoggingMode`, `LoggingConfig.config_template` and
+  `LoggingConfig.UVICORN_LOGGERS` in `logger`, and the `logger` variable of each module.
+  `client.channel` has the `requests` and `responses` of the connection.
+
+The package now has type hints for type checkers.
+
 ## Error handling
 
 The client and endpoint accept `on_error=[callback]`. Use an async callback that takes
