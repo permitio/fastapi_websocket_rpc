@@ -1,8 +1,6 @@
 # Moving from 0.1.29 to 1.0.0
 
 Clients and servers of 0.1.x and 1.0.0 work together, so you can update them one at a time.
-Update clients with the `websocket-client` transport [before the
-servers](#the-websocket-client-transport).
 
 This page starts with what you must change. Then it lists what behaves differently without a
 change in your code, and it ends with what is new.
@@ -54,20 +52,26 @@ are updated.
 - A field that is `nan` in a Pydantic model or Pydantic dataclass arrives as `null`, as it does
   with an annotation. A `nan` elsewhere, such as in a list or a standard dataclass, makes the
   whole value arrive as text.
+- An iterator, such as an open file, still arrives as text. One inside another value is read to
+  its end and arrives as a list.
 
 Then change the callers:
 
 - Compare with `None` instead of `"None"` and with `3` instead of `"3"`, and use
   `result["name"]` instead of parsing the text of a model.
+- Expect other text for some types: `"abc"` instead of `"b'abc'"` for bytes, `"red"` instead of
+  `"Color.RED"` for an enum, and `"P1D"` instead of `"1 day, 0:00:00"` for a `timedelta`. Sets
+  and tuples arrive as lists.
 - While some peers run 0.1.x, a caller can see both forms. The `result_type` is `"Any"` for a
   value and `"str"` for text. Annotate the method with its real type to send the value to every
   caller.
-- The side that runs the method logs a warning when it sends text to an older peer, once per
-  method in each process. A caller gets no warning, because 0.1.x sends the same reply for
-  `-> str`.
+- The side that runs the method logs a warning when it sends text to a peer that did not ask for
+  values, once per method in each process. A caller gets no warning, because 0.1.x sends the
+  same reply for `-> str`.
 
 Every request now contains the field `"typed_results": true`, which 0.1.x ignores. If your own
 peer reads the raw frames, or replaces `RpcRequest` or `RpcMessage`, let it accept that field.
+A client of your own, such as one in a browser, still gets text until its requests contain it.
 
 ### Options of the client and the endpoint
 
@@ -83,11 +87,11 @@ peer reads the raw frames, or replaces `RpcRequest` or `RpcMessage`, let it acce
 
 ### The `websocket-client` transport
 
-This is about clients with `ProxyEnabledWebSocketClientHandler`. Update them before the servers,
-because a server of 1.0 closes the connection after an error. When a server closes it, the
-calls of a 0.1.x client with this transport keep waiting, and its `on_disconnect` callbacks do
-not run.
+This is about clients with `ProxyEnabledWebSocketClientHandler`.
 
+- When the server closes the connection, waiting calls end with `RpcChannelClosedException` and
+  the `on_disconnect` callbacks run. In 0.1.29 the calls kept waiting and the callbacks did not
+  run.
 - It refuses messages over 1 MiB, like the default transport. In 0.1.29 it had no limit. If
   your server sends bigger messages, pass a higher `max_size` in bytes to `WebSocketRpcClient`,
   or `max_size=None` for no limit.
