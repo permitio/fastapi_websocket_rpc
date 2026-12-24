@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 from fastapi import FastAPI
 from loguru import logger
+from typing_extensions import override
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosedError, InvalidURI
 
@@ -135,4 +136,32 @@ def test_simple_mode_undoes_the_mode_before(
     config.set_mode(LoggingModes.SIMPLE)
     logging.getLogger("fastapi_ws_rpc.test").warning("visible")
     assert namespace.handlers == []
+    assert caplog.messages == ["visible"]
+
+
+@pytest.mark.usefixtures("namespace")
+def test_uvicorn_mode_uses_handlers_that_uvicorn_adds_later(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    messages: list[str] = []
+
+    class Handler(logging.Handler):
+        @override
+        def emit(self, record: logging.LogRecord) -> None:
+            messages.append(record.getMessage())
+
+    LoggingConfig().set_mode(LoggingModes.UVICORN)
+    monkeypatch.setattr(logging.getLogger("uvicorn"), "handlers", [Handler()])
+    logging.getLogger("fastapi_ws_rpc.test").info("visible")
+    logging.getLogger("fastapi_ws_rpc.test").debug("below the level")
+    assert messages == ["visible"]
+
+
+@pytest.mark.usefixtures("namespace")
+def test_uvicorn_mode_without_uvicorn_uses_the_root_logger(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(logging.getLogger("uvicorn"), "handlers", [])
+    LoggingConfig().set_mode(LoggingModes.UVICORN)
+    logging.getLogger("fastapi_ws_rpc.test").info("visible")
     assert caplog.messages == ["visible"]

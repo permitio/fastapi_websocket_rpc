@@ -5,6 +5,8 @@ import os
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from typing_extensions import override
+
 if TYPE_CHECKING:
     from loguru import Logger
 
@@ -22,6 +24,14 @@ class LoggingModes(Enum):
 
 # The other modes leave the logger to the application.
 CONFIGURING_MODES = {LoggingModes.NO_LOGS, LoggingModes.UVICORN}
+
+
+class _UvicornHandler(logging.Handler):
+    """Pass records to the uvicorn logger, which gets its handlers when Uvicorn starts."""
+
+    @override
+    def emit(self, record: logging.LogRecord) -> None:
+        logging.getLogger("uvicorn").handle(record)
 
 
 class LoggingConfig:
@@ -54,10 +64,9 @@ class LoggingConfig:
         namespace = logging.getLogger("fastapi_ws_rpc")
         namespace.handlers.clear()
         namespace.setLevel(level if mode == LoggingModes.UVICORN else logging.NOTSET)
-        namespace.propagate = mode != LoggingModes.NO_LOGS
+        namespace.propagate = mode not in CONFIGURING_MODES
         if mode == LoggingModes.UVICORN:
-            namespace.handlers.extend(logging.getLogger("uvicorn").handlers)
-            namespace.propagate = not namespace.handlers
+            namespace.addHandler(_UvicornHandler())
         elif mode == LoggingModes.NO_LOGS:
             namespace.addHandler(logging.NullHandler())
 
