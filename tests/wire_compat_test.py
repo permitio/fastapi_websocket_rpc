@@ -100,6 +100,19 @@ def test_binary_frames(pythons: tuple[str, str]) -> None:
         assert run_client(client, "calls", uri, "--frames", "binary") == CALLS
 
 
+def test_released_peer_gets_text_without_an_annotation(pythons: tuple[str, str]) -> None:
+    replies = [["3", "str"], ["None", "str"], ["name='a'", "str"], ["None", "str"]]
+    assert exchange(pythons, "unannotated") == [replies, replies]
+
+
+@pytest.mark.parametrize("frames", ["text", "binary"])
+def test_new_peers_exchange_values_without_an_annotation(frames: str) -> None:
+    replies = [[3, "Any"], [None, "Any"], [{"name": "a"}, "Any"], ["None", "Any"]]
+    with running_server(sys.executable, "--frames", frames) as (uri, _):
+        end = run_client(sys.executable, "unannotated", uri, "--frames", frames)
+    assert end == [replies, replies]
+
+
 WEBSOCKET_CLIENT = ("--transport", "ProxyEnabledWebSocketClientHandler")
 
 
@@ -228,6 +241,13 @@ def without_ids(frame: str | bytes) -> str:
     return re.sub(r"[0-9a-f]{32}", "<id>", str(frame))
 
 
+def without_mark(request: str) -> str:
+    """Remove what tells a peer since 1.0 that it may answer with values."""
+    mark = ',"typed_results":true'
+    assert request.count(mark) == 1
+    return request.replace(mark, "")
+
+
 def reply_frames(uri: str, name: str) -> list[str]:
     """Send one request and return the frames up to the reply to a ping that follows it."""
     frames: list[str] = []
@@ -248,8 +268,9 @@ def test_replies_have_the_released_bytes(released_python: str) -> None:
     ):
         for name in names:
             expected = reply_frames(released, name)
-            assert len(expected) == 3  # the server asks for the channel ID first
-            assert reply_frames(current, name) == expected, name
+            assert len(expected) == 3
+            [channel_id_request, *replies] = reply_frames(current, name)
+            assert [without_mark(channel_id_request), *replies] == expected, name
 
 
 def first_frame(python: str, serializer: str, frame_type: str) -> type:
@@ -293,7 +314,7 @@ def request_frames(python: str) -> list[str]:
     return frames
 
 
-def test_requests_have_the_released_bytes(released_python: str) -> None:
+def test_requests_have_the_released_bytes_and_a_mark(released_python: str) -> None:
     released = request_frames(released_python)
     assert len(released) == 2
-    assert request_frames(sys.executable) == released
+    assert [without_mark(frame) for frame in request_frames(sys.executable)] == released

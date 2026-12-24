@@ -64,6 +64,9 @@ class ResultMethods(RpcMethodsBase):
     async def unannotated_model(self):  # noqa: ANN201 - the missing annotation is the case.
         return Item(name="a")
 
+    async def unannotated_text(self):  # noqa: ANN201 - the missing annotation is the case.
+        return "None"
+
     async def text(self) -> str:
         return "a"
 
@@ -194,6 +197,12 @@ class PeerMethods(ResultMethods, RpcUtilityMethods):
 
         return self._start(call())
 
+    async def start_unannotated_calls(self) -> bool:
+        async def call() -> None:
+            self.saved = await unannotated_replies(self.channel)
+
+        return self._start(call())
+
     async def saved_result(self) -> Any:  # noqa: ANN401 - the result of any method.
         return self.saved
 
@@ -224,6 +233,12 @@ def transport_of(socket: object) -> Any:  # noqa: ANN401 - the releases have no 
 async def burst(channel: "RpcChannel", count: int) -> list[int]:
     promises = [await channel.async_call("record", {"number": n}) for n in range(count)]
     return [(await channel.wait_for_response(promise)).result for promise in promises]
+
+
+async def unannotated_replies(channel: "RpcChannel") -> list[object]:
+    names = ("unannotated", "unannotated_none", "unannotated_model", "unannotated_text")
+    replies = [await channel.call(name) for name in names]
+    return [[reply.result, reply.result_type] for reply in replies]
 
 
 async def eventually(client: WebSocketRpcClient, method: str) -> Any:  # noqa: ANN401
@@ -262,6 +277,12 @@ async def calls(client: WebSocketRpcClient) -> object:
         [model.result, model.result_type],
         await eventually(client, "saved_result"),
     ]
+
+
+async def unannotated(client: WebSocketRpcClient) -> object:
+    replies = await unannotated_replies(client.channel)
+    await client.other.start_unannotated_calls()
+    return [replies, await eventually(client, "saved_result")]
 
 
 async def callbacks(client: WebSocketRpcClient) -> object:
@@ -376,6 +397,7 @@ SCENARIOS: "dict[str, Callable[[WebSocketRpcClient], Awaitable[object]]]" = {
     scenario.__name__: scenario
     for scenario in (
         calls,
+        unannotated,
         callbacks,
         nested_on_server,
         nested_on_client,

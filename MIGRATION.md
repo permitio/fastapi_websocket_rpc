@@ -11,10 +11,24 @@ Check the dependency ranges and optional extras in [pyproject.toml](pyproject.to
 
 ## Return annotations
 
-A reply carries the same `result` and `result_type` as in 0.1.29. The
-[README](README.md#annotate-what-a-method-returns) lists them for each kind of annotation.
+The reply of an annotated method carries the same `result` and `result_type` as in 0.1.29.
+The [README](README.md#annotate-what-a-method-returns) lists them for each kind of annotation.
 A value that does not match its annotation still gets no reply and leaves the connection
 open.
+
+A method without a return annotation now sends its value if both sides run 1.0. In 0.1.29 it
+sent `str(value)`, and still does if the other side runs 0.1.x.
+
+- Change callers that expect the text. Compare with `None` instead of `"None"` and with `3`
+  instead of `"3"`, and use `result["name"]` instead of parsing the text of a model.
+- While some peers run 0.1.x, a caller can see both forms. The `result_type` is `"Any"` for a
+  value and `"str"` for text.
+- Annotate the method with `-> str` to keep the text for every caller, or with its real type
+  to send the value to every caller.
+- Check what such methods return. JSON contains every field of a model or dataclass, also one
+  with `repr=False` that the text left out. Exclude a field with `Field(exclude=True)`.
+- The side that runs the method logs one warning per connection when it sends text to an older
+  peer. A caller gets no warning, because 0.1.x sends the same reply for `-> str`.
 
 String annotations now work for every type, also under `from __future__ import annotations`.
 In 0.1.29, one that names a model, a `typing` name or a `TYPE_CHECKING`-only import ended

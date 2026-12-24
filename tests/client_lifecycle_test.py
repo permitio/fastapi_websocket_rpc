@@ -650,7 +650,8 @@ async def test_ping_keeps_its_wire_format() -> None:
         message = await received
     call_id = message["request"].pop("call_id")
     assert isinstance(call_id, str)
-    assert message == {"request": {"method": "_ping_", "arguments": {}}, "response": None}
+    request = {"method": "_ping_", "arguments": {}, "typed_results": True}
+    assert message == {"request": request, "response": None}
 
 
 async def test_timeout_of_a_call_replaces_the_default_one() -> None:

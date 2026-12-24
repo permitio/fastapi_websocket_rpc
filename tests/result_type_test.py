@@ -1,7 +1,9 @@
 import gc
 import sys
 from inspect import getmembers, iscoroutinefunction
+from math import inf, nan
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 from weakref import ref
 
 import pytest
@@ -10,7 +12,7 @@ from typing_extensions import override
 
 from fastapi_websocket_rpc import RpcChannel, RpcMethodsBase, RpcUtilityMethods
 from tests.channel_test import Socket
-from tests.wire_peer import NewlyAnsweredMethods, ResultMethods
+from tests.wire_peer import Item, NewlyAnsweredMethods, ResultMethods
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -25,6 +27,7 @@ RELEASED_REPLIES = {
     "unannotated": '"result":"3","result_type":"str"',
     "unannotated_none": '"result":"None","result_type":"str"',
     "unannotated_model": '"result":"name=\'a\'","result_type":"str"',
+    "unannotated_text": '"result":"None","result_type":"str"',
     "text": '"result":"a","result_type":"str"',
     "text_from_int": '"result":"3","result_type":"str"',
     "flag": '"result":true,"result_type":"bool"',
@@ -53,10 +56,11 @@ NEW_REPLIES = {
 }
 
 
-async def sent_frames(methods: RpcMethodsBase, name: str) -> list[str]:
+async def sent_frames(methods: RpcMethodsBase, name: str, **mark: object) -> list[str]:
     transport = Socket()
     channel = RpcChannel(methods, transport)
-    await channel.on_message({"request": {"method": name, "arguments": {}, "call_id": "1"}})
+    request = {"method": name, "arguments": {}, "call_id": "1", **mark}
+    await channel.on_message({"request": request})
     return [message.model_dump_json() for message in transport.sent]
 
 
@@ -72,6 +76,97 @@ async def test_annotation_decides_the_reply(name: str, reply: str) -> None:
 @pytest.mark.parametrize(("name", "reply"), NEW_REPLIES.items())
 async def test_quoted_annotation_is_applied(name: str, reply: str) -> None:
     assert await sent_frames(NewlyAnsweredMethods(), name) == frames(reply)
+
+
+@pytest.mark.parametrize(
+    ("name", "reply"),
+    [item for item in RELEASED_REPLIES.items() if not item[0].startswith("unannotated")],
+)
+async def test_mark_changes_no_annotated_method(name: str, reply: str) -> None:
+    assert await sent_frames(ResultMethods(), name, typed_results=True) == frames(reply)
+
+
+class Unannotated(RpcMethodsBase):
+    def __init__(self, value: object) -> None:
+        self._value = value
+
+    async def value(self):  # noqa: ANN201 - the missing annotation is the case.
+        return self._value
+
+
+class Shy:
+    @override
+    def __str__(self) -> str:
+        return "shy"
+
+
+CIRCULAR: list[object] = []
+CIRCULAR.append(CIRCULAR)
+
+
+@pytest.mark.parametrize(
+    ("value", "result"),
+    [
+        (None, "null"),
+        ("None", '"None"'),
+        (True, "true"),
+        (1.5, "1.5"),
+        ([1, None, (2,)], "[1,null,[2]]"),
+        ({"a": {"b": []}}, '{"a":{"b":[]}}'),
+        ({1: Item(name="a")}, '{"1":{"name":"a"}}'),
+        (UUID(int=1), '"00000000-0000-0000-0000-000000000001"'),
+    ],
+)
+async def test_peer_that_accepts_values_gets_them(value: object, result: str) -> None:
+    assert await sent_frames(Unannotated(value), "value", typed_results=True) == frames(
+        f'"result":{result},"result_type":"Any"'
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (Shy(), "shy"),
+        (nan, "nan"),
+        ([inf], "[inf]"),
+        (b"\xff", "b'\\\\xff'"),
+        (CIRCULAR, "[[...]]"),
+        ("\ud800", "?"),
+    ],
+)
+async def test_value_that_json_cannot_carry_is_sent_as_text(value: object, text: str) -> None:
+    assert await sent_frames(Unannotated(value), "value", typed_results=True) == frames(
+        f'"result":"{text}","result_type":"str"'
+    )
+
+
+async def test_call_accepts_values() -> None:
+    transport = Socket()
+    await RpcChannel(RpcMethodsBase(), transport).async_call("value", call_id="1")
+    [request] = [message.model_dump_json() for message in transport.sent]
+    content = '"method":"value","arguments":{},"call_id":"1","typed_results":true'
+    assert request == f'{{"request":{{{content}}},"response":null}}'
+
+
+async def test_one_warning_says_that_an_old_peer_gets_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def warnings(methods: RpcMethodsBase, *names: str, **mark: object) -> list[str]:
+        caplog.clear()
+        channel = RpcChannel(methods, Socket())
+        for name in names:
+            await channel.on_message({"request": {"method": name, "call_id": "1", **mark}})
+        return [record.getMessage() for record in caplog.records]
+
+    old_peer = ("text", "unannotated_text", "unannotated_model", "unannotated_none")
+    [warning] = await warnings(ResultMethods(), *old_peer)
+    assert "'unannotated_model'" in warning
+    assert "before 1.0" in warning
+    assert "name='a'" not in warning
+    assert len(await warnings(ResultMethods(), "unannotated")) == 1
+    assert await warnings(ResultMethods(), "text", "unannotated_text") == []
+    assert await warnings(ResultMethods(), "unannotated_none", typed_results=True) == []
+    assert await warnings(Unannotated(Shy()), "value", typed_results=True) == []
 
 
 async def test_result_that_contradicts_its_annotation_gets_no_reply() -> None:

@@ -26,8 +26,9 @@ class RpcMethodsBase:
     channel ID. Arguments are not checked against the annotations of a method.
 
     The return annotation of a method decides its reply. Pydantic validates the returned
-    value against it and `result_type` carries its name. Without an annotation, or with
-    `-> str`, the peer receives `str(value)`, so `None` arrives as `"None"`. A string
+    value against it and `result_type` carries its name. With `-> str` the peer receives
+    `str(value)`. Without an annotation it receives the value as with `-> Any`, but
+    `str(value)` if it runs a version before 1.0 or if JSON cannot carry the value. A string
     annotation, including every annotation under `from __future__ import annotations`,
     validates in the same way and is named `"unknown-type"`. One that cannot be resolved
     at run time sends the value unchanged. A value that does not match is logged and

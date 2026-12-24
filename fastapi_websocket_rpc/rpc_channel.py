@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, get_type_hints
 from weakref import WeakKeyDictionary
 
 from pydantic import TypeAdapter, ValidationError
+from pydantic_core import to_json
 
 from fastapi_websocket_rpc.logger import describe_error, get_logger
 from fastapi_websocket_rpc.rpc_methods import (
@@ -229,6 +230,16 @@ class _ReturnType:
         return TypeAdapter(self.hint)
 
 
+def _to_json_value(value: object) -> object:
+    """Return the value as a peer decodes it, or raise ValueError if JSON cannot carry it."""
+
+    def refuse(constant: str) -> NoReturn:
+        raise ValueError(f"JSON has no {constant}.")
+
+    # Otherwise NaN and the infinities would silently become null.
+    return json.loads(to_json(value, inf_nan_mode="constants"), parse_constant=refuse)
+
+
 # Reading an annotation takes longer than the rest of a quick request, so do it once.
 _return_types: WeakKeyDictionary[Callable[..., object], _ReturnType] = WeakKeyDictionary()
 
@@ -407,6 +418,7 @@ class RpcChannel:
         self._accepts_requests = False
         self._pong: asyncio.Task[None] | None = None
         self._methods_without_reply: set[str] = set()
+        self._warned_about_text = False
         self._failed_method: str | None = None
         self._send_lock = asyncio.Lock()
         self._waiting_sends: set[asyncio.Timeout] = set()
@@ -844,22 +856,39 @@ class RpcChannel:
             return
         declared = _return_type_of(method)
         result_type = self.get_return_type(method)
-        if result_type is str:
-            validated = str(result)
-        else:
+        type_name = (
+            UNKNOWN_TYPE
+            if isinstance(declared.annotation, str)
+            else getattr(result_type, "__name__", UNKNOWN_TYPE)
+        )
+        if result_type is not str:
             # A subclass can override get_return_type.
             adapter = declared.adapter if result_type is declared.hint else TypeAdapter(result_type)
             validated = adapter.validate_python(result)
-        response = RpcResponse(
-            call_id=message.call_id,
-            result=validated,
-            result_type=(
-                UNKNOWN_TYPE
-                if isinstance(declared.annotation, str)
-                else getattr(result_type, "__name__", UNKNOWN_TYPE)
-            ),
-        )
+        elif declared.annotation is Signature.empty:
+            validated, type_name = self._unannotated_result(message, result)
+        else:
+            validated = str(result)
+        response = RpcResponse(call_id=message.call_id, result=validated, result_type=type_name)
         await self.send(RpcMessage(response=response))
+
+    def _unannotated_result(self, request: RpcRequest, result: object) -> tuple[object, str]:
+        """Return what the caller gets from a method without a return annotation, and its type."""
+        if request.typed_results:
+            try:
+                return _to_json_value(result), Any.__name__
+            except ValueError:
+                # A lone surrogate is one of the values that JSON cannot carry.
+                return str(result).encode(errors="replace").decode(), str.__name__
+        text = str(result)
+        if type(result) is not str and not self._warned_about_text:
+            self._warned_about_text = True
+            get_logger("RPC_CHANNEL").warning(
+                f"RPC method {request.method!r} has no return annotation, and its result was sent "
+                "as text because the peer runs a version before 1.0. Upgrade the peer or annotate "
+                "the method."
+            )
+        return text, str.__name__
 
     def get_saved_promise(self, call_id: str) -> RpcPromise:
         """Get a pending request by its ID."""
@@ -922,7 +951,9 @@ class RpcChannel:
         call_id = call_id or gen_uid()
         if call_id in self.requests:
             raise ValueError("An RPC request with this call ID is already pending.")
-        request = RpcRequest(method=name, arguments=dict(args or {}), call_id=call_id)
+        request = RpcRequest(
+            method=name, arguments=dict(args or {}), call_id=call_id, typed_results=True
+        )
         promise = self.requests[call_id] = RpcPromise(request, self._expect_reply)
         try:
             # The peer may read this only after this side read more of its messages.

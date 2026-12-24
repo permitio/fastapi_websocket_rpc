@@ -72,13 +72,11 @@ closes the connection. Stop the server with Ctrl+C.
 
 ## Annotate what a method returns
 
-The return annotation of a method decides what the caller receives. Without one, the
-result is converted with `str()`, so `return a + b` sends `"3"` and `return None` sends
-`"None"`.
+The return annotation of a method decides what the caller receives.
 
 | Annotation | `result` | `result_type` |
 | --- | --- | --- |
-| none | `str(value)` | `"str"` |
+| none | the value as it is, or `str(value)` for a caller before 1.0 | `"Any"`, or `"str"` for text |
 | `-> str` | `str(value)` | `"str"` |
 | `-> bool`, `-> int`, `-> dict[str, int]` | the validated value | `"bool"`, `"int"`, `"dict"` |
 | `-> None` | `null` | `"unknown-type"` |
@@ -87,6 +85,13 @@ result is converted with `str()`, so `return a + b` sends `"3"` and `return None
 | `-> Any` | the value as it is | `"Any"` |
 | `-> Optional[int]`, `-> int \| None` | the validated value or `null` | depends on the Python version |
 | `-> "Model"`, or any annotation under `from __future__ import annotations` | as for the same annotation without quotes | `"unknown-type"` |
+
+Annotate every method if callers may run a version before 1.0. Without an annotation they
+get text, so `return a + b` sends `"3"` and `return None` sends `"None"`. The method's side
+then logs one warning per connection. A 1.0 caller gets such text from a method on 0.1.x.
+It also gets text, with the `result_type` `"str"`, for a value that JSON cannot carry, such
+as `nan` or an object that is no model or dataclass. A client in another language gets
+values if its requests contain `"typed_results": true`.
 
 A string annotation that cannot be resolved at run time, such as a name imported under
 `TYPE_CHECKING`, sends the value as it is. If a value does not match its annotation, the
