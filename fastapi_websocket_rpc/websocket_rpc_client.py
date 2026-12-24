@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import ContextVar
@@ -19,7 +20,7 @@ from tenacity import (
 )
 from typing_extensions import override
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed, InvalidURI
+from websockets.exceptions import ConnectionClosed, InvalidURI, PayloadTooBig
 from websockets.frames import Close, CloseCode
 
 from fastapi_websocket_rpc.logger import get_logger
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
 
 # As in websockets.
 OPEN_TIMEOUT = 10
+MAX_MESSAGE_BYTES = 2**20
 CLOSE_TIMEOUT = 3
 SEND_CLOSE_TIMEOUT = 0.2
 NORMAL_CLOSE_CODES = {CloseCode.NORMAL_CLOSURE, CloseCode.GOING_AWAY, CloseCode.NO_STATUS_RCVD}
@@ -91,6 +93,11 @@ def _warn_connection_closed(close: Close) -> None:
     get_logger("RPC_CLIENT").warning(summary)
 
 
+def _refused_message(close: Close) -> Close:
+    # A server uses the same words for a message over its own limit.
+    return Close(close.code, f"this client refused a message: {close.reason}")
+
+
 def _first_close(closed: ConnectionClosed) -> Close:
     """Return the close frame that ended the connection, from either side."""
     if closed.sent is not None and closed.rcvd_then_sent is not True:
@@ -121,6 +128,36 @@ def _wake_reader(connection: websocket.WebSocket) -> None:
             sock.shutdown(SHUT_RDWR)
 
 
+def _discard(connection: websocket.WebSocket) -> None:
+    """Read until the peer closes, for 3 seconds at most.
+
+    Closing a socket with unread data resets the connection, so the peer may lose the close
+    frame.
+    """
+    deadline = time.monotonic() + CLOSE_TIMEOUT
+    if (sock := connection.sock) is not None:
+        with suppress(OSError):
+            while (left := deadline - time.monotonic()) > 0:
+                sock.settimeout(left)
+                if not sock.recv(2**16):
+                    return
+
+
+def _check_next_frame(connection: websocket.WebSocket, max_size: int) -> None:
+    """Read the header of the next frame and refuse it before its payload is in memory."""
+    buffer = connection.frame_buffer
+    if buffer.needs_header():
+        buffer.recv_header()
+    if buffer.needs_length():
+        buffer.recv_length()
+    # The fragments of a message add up.
+    fragments = connection.cont_frame.cont_data
+    received = 0 if fragments is None else len(fragments[1])
+    size = buffer.length or 0
+    if received + size > max_size:
+        raise PayloadTooBig(size, max_size - received, received or None)
+
+
 class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
     """Run the optional synchronous websocket-client transport off the event loop."""
 
@@ -135,6 +172,7 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self._websocket: websocket.WebSocket | None = None
         self._close: Close | None = None
         self._close_known = False
+        self._failed = False
         self._ended = Event()
         self._idle = Event()
         self._idle.set()
@@ -180,6 +218,8 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
                 opening handshake, by default to 10 seconds, not the connection afterwards.
                 Redirects are followed only with ``redirect_limit``. Every target gets the
                 same headers and cookies.
+                ``max_size`` limits the bytes of a received message, by default to 1 MiB.
+                None lifts the limit.
 
         Raises:
             TimeoutError: The server did not complete the handshake in time.
@@ -205,18 +245,25 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self, uri: str, limit: float | None, options: dict[str, Any]
     ) -> websocket.WebSocket:
         socket_class = options.pop("class_", self._client.WebSocket)
+        max_size = options.pop("max_size", MAX_MESSAGE_BYTES)
         opening: list[websocket.WebSocket] = []
         abandoned = Event()
         lock = Lock()
 
-        class OpeningWebSocket(socket_class):
+        class LimitedWebSocket(socket_class):
             def __init__(self, **options: Any) -> None:
                 super().__init__(**options)
                 opening.append(self)
 
+            @override
+            def recv_frame(self) -> object:
+                if max_size is not None:
+                    _check_next_frame(self, max_size)
+                return super().recv_frame()
+
         def open_connection() -> websocket.WebSocket:
             connection = self._client.create_connection(
-                uri, timeout=limit, class_=OpeningWebSocket, **options
+                uri, timeout=limit, class_=LimitedWebSocket, **options
             )
             connection.settimeout(None)
             with lock:
@@ -268,7 +315,10 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
     def _report_close(self) -> None:
         if self._close is not None and not self._close_known:
             self._close_known = True
-            _warn_connection_closed(self._close)
+            close = self._close
+            if self._failed and close.code == CloseCode.MESSAGE_TOO_BIG:
+                close = _refused_message(close)
+            _warn_connection_closed(close)
 
     def _read(self, connection: websocket.WebSocket) -> Frame | None:
         """Block until the next frame. Release the socket when there is none."""
@@ -282,6 +332,8 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
             if opcode == self._client.ABNF.OPCODE_BINARY:
                 return data
             self._end(connection, Close.parse(data))
+        except PayloadTooBig as error:
+            self._fail(connection, Close(CloseCode.MESSAGE_TOO_BIG, str(error)))
         except (self._client.WebSocketPayloadException, UnicodeDecodeError):
             self._fail(connection, Close(CloseCode.INVALID_DATA, "invalid UTF-8"))
         except self._client.WebSocketProtocolException:
@@ -293,8 +345,11 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         return None
 
     def _fail(self, connection: websocket.WebSocket, close: Close) -> None:
-        with suppress(self._client.WebSocketException, OSError):
-            connection.send_close(close.code, close.reason)
+        if self._close is None:
+            self._failed = True
+            self._close = close
+            self._send_close(connection, close)
+        _discard(connection)
         self._end(connection, close)
 
     def _end(self, connection: websocket.WebSocket, close: Close) -> None:
@@ -312,7 +367,7 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         if self._close is not None:
             self._report_close()
             # Otherwise another task is closing, and still needs the threads.
-            if self._ended.is_set():
+            if self._ended.is_set() or self._failed:
                 self._release()
             return
         self._close_known = True
@@ -406,8 +461,7 @@ class WebSocketsClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self._close_known = True
         close = _first_close(closed)
         if close is closed.sent and close.code == CloseCode.MESSAGE_TOO_BIG:
-            # The server uses the same words for a message over its own limit.
-            close = Close(close.code, f"this client refused a message: {close.reason}")
+            close = _refused_message(close)
         _warn_connection_closed(close)
 
     @override

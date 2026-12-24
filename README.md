@@ -128,6 +128,7 @@ The [bidirectional examples][examples] show how to use
   `websocket_client_handler_cls=ProxyEnabledWebSocketClientHandler` to the client.
   Both give the server 10 seconds to complete the opening handshake. Change that with
   `open_timeout` for `websockets` and `timeout` for `websocket-client`.
+  Both refuse messages over 1 MiB. Change that with `max_size`, in bytes.
 - **Bursts** — Each side runs the requests of its peer one at a time, in order.
   Requests that arrive meanwhile wait in memory. Past 16 MiB of them the channel stops
   reading until some of them ran. While a method waits for a reply from the peer it reads on,

@@ -35,11 +35,14 @@ Pass client options after `on_connect` by keyword, including `on_disconnect`,
 Both client transports set `close_code` and `close_reason`. A lost connection has code 1006.
 The client logs one warning when a connection is lost or closed with an error code. It gives
 the code and the reason. For a message over `max_size` the code is 1009 and the warning gives
-the limit. The `websocket-client` transport has no such limit.
+the limit.
 
 The `websocket-client` transport follows redirects only if you pass `redirect_limit`. It then
 sends the same headers and cookies to every target.
 
+- The `websocket-client` transport refuses messages over 1 MiB, like the default transport.
+  In 0.1.29 it had no limit. If your server sends bigger messages, pass a higher `max_size`
+  in bytes to `WebSocketRpcClient`, or `max_size=None` for no limit.
 - Cancelling `async with WebSocketRpcClient(...)` ends the connection attempts at once. In
   0.1.29 the client tried again. A `retry` predicate no longer sees a cancellation.
 - Cancelling a connected client, also in `wait_on_reader()`, sends a close frame and does

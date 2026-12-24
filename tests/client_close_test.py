@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+import threading
+from contextlib import asynccontextmanager, suppress
 from typing import TYPE_CHECKING
 
 import pytest
 from websockets.asyncio.messages import MAX_FRAGMENTS
 from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
 
 from fastapi_websocket_rpc import ProxyEnabledWebSocketClientHandler, WebSocketsClientHandler
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket
@@ -137,26 +139,132 @@ async def test_concurrent_closes_send_one_close_frame(handler: Handler) -> None:
         assert await seen == 4000
 
 
-@pytest.mark.parametrize("max_size", [100, (None, 100), (1000, 100)])
+@pytest.mark.parametrize(
+    ("handler", "max_size", "message"),
+    [
+        (WebSocketsClientHandler, 100, "x" * 101),
+        (WebSocketsClientHandler, 100, ["x" * 60, "x" * 41]),
+        (WebSocketsClientHandler, (None, 100), "x" * 101),
+        (WebSocketsClientHandler, (1000, 100), "x" * 101),
+        (ProxyEnabledWebSocketClientHandler, 100, "x" * 101),
+        (ProxyEnabledWebSocketClientHandler, 100, ["x" * 60, "x" * 41]),
+    ],
+)
 async def test_message_over_max_size_is_logged_with_the_limit(
-    caplog: pytest.LogCaptureFixture, max_size: int | tuple[int | None, int]
+    caplog: pytest.LogCaptureFixture,
+    handler: Handler,
+    max_size: int | tuple[int | None, int],
+    message: str | list[str],
 ) -> None:
     seen = asyncio.get_running_loop().create_future()
 
     async def send(ws: ServerConnection) -> None:
-        await ws.send("x" * 101)
+        with suppress(ConnectionClosed):
+            await ws.send(message)
         await ws.wait_closed()
         seen.set_result(ws.close_code)
 
-    transport = WebSocketsClientHandler()
+    transport = handler()
     async with peer(send) as uri:
         await transport.connect(uri, max_size=max_size)
         assert await transport.recv() is None
         assert transport.close_code == 1009
         assert await seen == 1009
-    [message] = rpc_messages(caplog)
-    assert "this client refused a message" in message
-    assert "exceeds limit of 100 bytes" in message
+    [warning] = rpc_messages(caplog)
+    assert "this client refused a message" in warning
+    assert "exceeds limit of 100 bytes" in warning
+
+
+async def test_sync_transport_delivers_messages_up_to_max_size() -> None:
+    async def send(ws: ServerConnection) -> None:
+        for _ in range(2):
+            await ws.send("x" * 100)
+            await ws.send(["x" * 60, "x" * 40])
+        await ws.wait_closed()
+
+    transport = ProxyEnabledWebSocketClientHandler()
+    async with peer(send) as uri:
+        await transport.connect(uri, max_size=100)
+        assert [await transport.recv() for _ in range(4)] == ["x" * 100] * 4
+        await transport.close()
+
+
+@both_handlers
+async def test_default_max_size_is_one_mebibyte_and_none_lifts_it(handler: Handler) -> None:
+    seen: list[int | None] = []
+
+    async def send(ws: ServerConnection) -> None:
+        with suppress(ConnectionClosed):
+            await ws.send(b"x" * 2**20)
+            # Far more than the buffers of the sockets hold.
+            await ws.send(b"x" * 2**24)
+        await ws.wait_closed()
+        seen.append(ws.close_code)
+
+    async with peer(send) as uri:
+        limited, unlimited = handler(), handler()
+        await limited.connect(uri)
+        assert len(await limited.recv() or b"") == 2**20
+        assert await limited.recv() is None
+        assert limited.close_code == 1009
+        await unlimited.connect(uri, max_size=None)
+        assert len(await unlimited.recv() or b"") == 2**20
+        assert len(await unlimited.recv() or b"") == 2**24
+        await unlimited.close()
+    assert seen == [1009, 1000]
+
+
+async def test_sync_transport_refuses_a_message_before_it_arrives() -> None:
+    async def announce(ws: ServerConnection) -> None:
+        ws.transport.write(b"\x82\x7f" + (2**40).to_bytes(8))
+        await ws.wait_closed()
+
+    transport = ProxyEnabledWebSocketClientHandler()
+    async with peer(announce) as uri:
+        await transport.connect(uri)
+        async with asyncio.timeout(1):
+            assert await transport.recv() is None
+        assert transport.close_code == 1009
+
+
+async def flood(ws: ServerConnection) -> None:
+    ws.transport.pause_reading()
+    ws.transport.write(b"\x82\x7f" + (2**40).to_bytes(8))
+    while not ws.transport.is_closing():
+        ws.transport.write(b"x" * 1000)
+        await asyncio.sleep(0.01)
+
+
+async def test_closing_the_sync_transport_while_it_refuses_a_message_ends_its_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("fastapi_websocket_rpc.websocket_rpc_client.CLOSE_TIMEOUT", 0.5)
+    before = set(threading.enumerate())
+    transport = ProxyEnabledWebSocketClientHandler()
+    async with peer(flood) as uri, asyncio.timeout(5):
+        await transport.connect(uri)
+        reading = asyncio.create_task(transport.recv())
+        await asyncio.sleep(0.1)
+        assert transport.close_code == 1009
+        reading.cancel()
+        await transport.close()
+        for thread in set(threading.enumerate()) - before:
+            if "rpc-websocket" in thread.name:
+                await asyncio.to_thread(thread.join, 2)
+                assert not thread.is_alive()
+
+
+async def test_sync_transport_does_not_wait_long_for_a_peer_that_goes_on_sending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("fastapi_websocket_rpc.websocket_rpc_client.CLOSE_TIMEOUT", 0.1)
+
+    transport = ProxyEnabledWebSocketClientHandler()
+    async with peer(flood) as uri:
+        await transport.connect(uri)
+        async with asyncio.timeout(1):
+            assert await transport.recv() is None
+        assert transport.close_code == 1009
 
 
 async def test_message_with_too_many_frames_is_logged_as_such(
