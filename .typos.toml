@@ -2,5 +2,5 @@
 extend-exclude = ["uv.lock", "pnpm-lock.yaml"]
 
 [default.extend-identifiers]
-# Existing public retry helper imported by consumers.
-isNotForbbiden = "isNotForbbiden"
+# An option of Pydantic.
+ser_json_inf_nan = "ser_json_inf_nan"

@@ -16,21 +16,43 @@ Incoming = TypeVar("Incoming")
 class SimpleWebSocket(ABC, Generic[Outgoing, Incoming]):
     """Minimal socket interface used by the RPC channel and transports."""
 
+    @property
+    def close_code(self) -> int | None:
+        """WebSocket status code the connection ended with, None while open or if unknown."""
+        return None
+
+    @property
+    def close_reason(self) -> str | None:
+        """Reason the connection ended with, None while open or if unknown."""
+        return None
+
     @abstractmethod
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
         """Open the transport with the supplied connection options."""
 
     @abstractmethod
     async def send(self, msg: Outgoing) -> None:
-        """Send one message."""
+        """Send one message.
+
+        Raises:
+            RpcChannelClosedException: The connection is closed.
+        """
 
     @abstractmethod
     async def recv(self) -> Incoming | None:
-        """Receive one message or return None on disconnect."""
+        """Receive one message or return None on disconnect.
+
+        Raises:
+            ValueError: The peer sent something that is no message. The channel refuses it.
+        """
 
     @abstractmethod
-    async def close(self, code: int = 1000) -> None:
-        """Close the transport with a WebSocket status code."""
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        """Close the transport with a WebSocket status code and a reason for the peer.
+
+        Closing a transport that is closed already does nothing. When this is cancelled, it
+        must drop the connection.
+        """
 
 
 Frame = str | bytes
@@ -38,10 +60,28 @@ Transport = SimpleWebSocket[Frame, Frame]
 
 
 class JsonSerializingWebSocket(SimpleWebSocket["RpcMessage", object]):
-    """Encode RPC envelopes as JSON and decode incoming frames."""
+    """Encode RPC envelopes as JSON and decode incoming frames.
+
+    Attributes:
+        received_frame: The frame of the message that recv returned last, None while recv
+            waits for the next one.
+    """
 
     def __init__(self, websocket: Transport) -> None:
         self._websocket = websocket
+        self.received_frame: Frame | None = None
+
+    @property
+    @override
+    def close_code(self) -> int | None:
+        """Status code of the wrapped transport."""
+        return self._websocket.close_code
+
+    @property
+    @override
+    def close_reason(self) -> str | None:
+        """Close reason of the wrapped transport."""
+        return self._websocket.close_reason
 
     @override
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
@@ -62,10 +102,20 @@ class JsonSerializingWebSocket(SimpleWebSocket["RpcMessage", object]):
     @override
     async def recv(self) -> object | None:
         """Decode the next frame, preserving transport disconnects."""
+        self.received_frame = None
         msg = await self._websocket.recv()
-        return None if msg is None else self._deserialize(msg)
+        if msg is None:
+            return None
+        self.received_frame = msg
+        try:
+            decoded = self._deserialize(msg)
+        except RecursionError as error:
+            raise ValueError("The message is nested too deeply.") from error
+        if decoded is None:
+            raise ValueError("The message is null.")
+        return decoded
 
     @override
-    async def close(self, code: int = 1000) -> None:
+    async def close(self, code: int = 1000, reason: str = "") -> None:
         """Close the wrapped transport."""
-        await self._websocket.close(code)
+        await self._websocket.close(code, reason)

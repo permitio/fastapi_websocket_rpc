@@ -1,9 +1,8 @@
-from __future__ import annotations
-
+# Peers receive the names of these return types, so this module must not postpone annotations.
 import copy
 import os
 import sys
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Any, Self
 
 from pydantic import BaseModel, Field
 
@@ -19,15 +18,33 @@ class NoResponse:
 
 
 class RpcMethodsBase:
-    """Base class for methods exposed on a per-connection copy of this object."""
+    """Base class for methods exposed on a per-connection copy of this object.
 
-    _channel: RpcChannel | None = None
+    The peer can call every public attribute that is a function or a method, also in a
+    `functools.partial`, inherited or synchronous. A synchronous one runs before the call
+    fails. Names that start with an underscore are private, except the built-in ping and
+    channel ID. Arguments are not checked against the annotations of a method.
 
-    def _set_channel_(self, channel: RpcChannel) -> None:
+    The return annotation of a method decides its reply. Pydantic validates the returned
+    value against it and `result_type` carries its name. With `-> str` the peer receives
+    `str(value)`. Without an annotation it receives the value as with `-> Any`, but
+    `str(value)` if it runs a version before 0.2, if JSON cannot carry the value, or if the
+    value is an iterator. An iterator inside another value is consumed and sent. The value
+    of a model or dataclass includes the fields that `str()` leaves out, such as those with
+    `repr=False`. Annotate the method or return only what the peer may see. A string
+    annotation, including every annotation under `from __future__ import annotations`,
+    validates in the same way and is named `"unknown-type"`. One that cannot be resolved
+    at run time sends the value unchanged. A value that does not match is logged and
+    gets no reply. Return `NoResponse` to send no reply.
+    """
+
+    _channel: "RpcChannel | None" = None
+
+    def _set_channel_(self, channel: "RpcChannel") -> None:
         self._channel = channel
 
     @property
-    def channel(self) -> RpcChannel:
+    def channel(self) -> "RpcChannel":
         """Return the bound channel when invoked on a connection."""
         if self._channel is None:
             raise RuntimeError("RPC methods must be bound to a channel before calling peers.")
@@ -66,7 +83,7 @@ class RpcUtilityMethods(RpcMethodsBase):
         promise = await self.channel.async_call(method_name, args=args)
         return promise.call_id
 
-    async def get_response(self, call_id: str = "") -> object:
+    async def get_response(self, call_id: str = "") -> Any:  # noqa: ANN401 - peers receive this name.
         """Collect a previously completed callback response by ID."""
         response = self.channel.get_saved_response(call_id)
         self.channel.clear_saved_call(call_id)

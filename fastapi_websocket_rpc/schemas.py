@@ -8,11 +8,18 @@ ResponseT = TypeVar("ResponseT")
 
 
 class RpcRequest(BaseModel):
-    """Named RPC call and its optional correlation ID."""
+    """Named RPC call and its optional correlation ID.
+
+    Attributes:
+        typed_results: The caller accepts the value of a method without a return annotation.
+            Versions before 0.2 neither send nor read this, and get the value as text.
+    """
 
     method: str
     arguments: dict[str, Any] | None = Field(default_factory=dict)
     call_id: UUID | None = None
+    # A request that does not set it keeps the bytes of released versions.
+    typed_results: bool = Field(default=False, exclude_if=lambda accepted: not accepted)
 
 
 class RpcResponse(BaseModel, Generic[ResponseT]):

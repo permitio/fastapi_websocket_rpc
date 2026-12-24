@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "fastapi-websocket-rpc"
-version = "0.1.28"
+version = "0.2.0"
 authors = [{ name = "Permit.io", email = "support@permit.io" }]
 maintainers = [{ name = "Permit.io", email = "support@permit.io" }]
 description = "Bidirectional JSON RPC channels over WebSockets and FastAPI"
@@ -13,19 +13,34 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 classifiers = [
-    "Programming Language :: Python :: 3",
+    "Development Status :: 5 - Production/Stable",
+    "Framework :: AsyncIO",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
     "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "Typing :: Typed",
 ]
+# A floor is the oldest version that passes the tests. It rises for a vulnerability only
+# when this package uses the affected code. The application chooses the other updates.
 dependencies = [
-    "fastapi>=0.168.1,<1",
-    "pydantic>=2.14.4,<3",
-    "tenacity>=9.2.1,<10",
-    "typing-extensions>=4.16.0,<5",
-    "websockets>=17.4,<18",
+    "fastapi>=0.135.0,<1",
+    "pydantic>=2.12.0,<3; python_version < '3.15'",
+    "pydantic>=2.14.0,<3; python_version >= '3.15'", # The first release with wheels for 3.15.
+    "starlette>=1.3.1,<2",
+    "tenacity>=9.0.0,<10",
+    "typing-extensions>=4.15.0,<5",
+    "websockets>=17.4,<18", # 17.4 limits the frames of a message.
 ]
 
 [project.urls]
+Changelog = "https://github.com/permitio/fastapi_websocket_rpc/blob/master/CHANGELOG.md"
 Repository = "https://github.com/permitio/fastapi_websocket_rpc"
 
 [project.optional-dependencies]
@@ -83,21 +98,19 @@ ban-relative-imports = "all"
     "ASYNC109", # Call-level timeouts are part of the public API.
 ]
 "fastapi_websocket_rpc/websocket_rpc_client.py" = [
-    "N802", # Preserve the public retry predicate.
     "PLR0913", # Constructor options select transports and callback hooks.
     "ASYNC109", # The client forwards per-call timeout overrides.
 ]
 "fastapi_websocket_rpc/websocket_rpc_endpoint.py" = [
     "PLR0913", # Constructor options select transports and callback hooks.
 ]
-"fastapi_websocket_rpc/utils.py" = [
-    "FBT001", "FBT002", # Existing public case conversion takes a positional lower flag.
-]
 "tests/**/*.py" = [
     "S101", # pytest rewrites assertions.
     "D", # Test names describe the behavior.
     "PLR2004", # Assert wire values directly.
 ]
+"tests/wire_compat_test.py" = ["S603"] # It runs uv and a script of this repository.
+"tests/wire_peer.py" = ["T201"] # The test reads the output of this script.
 "examples/**/*.py" = ["T201", "D"] # Executable snippets print their results.
 
 [tool.ty.rules]
@@ -108,6 +121,9 @@ error-on-warning = true
 
 [tool.pytest]
 testpaths = ["tests"]
+# The plugin of AnyIO 4.14.2, the newest for the lowest typing-extensions, warns on pytest 9.2.
+addopts = ["-p", "no:anyio", "-m", "not wire_compat"]
+markers = ["wire_compat: installs the released package from PyPI to talk to this checkout"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "fixture-scope"
 filterwarnings = ["error"]
