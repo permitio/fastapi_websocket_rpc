@@ -33,9 +33,12 @@ otherwise block a caller indefinitely.
 An error of an exposed method or of an `on_connect` callback closes the connection. The peer
 gets a close frame. Raise `RpcRefusedError(reason, code=1008)` to choose what it says. An
 unknown method is a refusal too. Any other error closes with 1011 and the reason
-`internal error`. This includes a return value that does not match the return annotation,
-which 0.1.29 only logged. The peer never sees the text of the exception. Each closed
-connection logs one warning.
+`internal error`. The peer never sees the text of the exception. Each closed connection logs
+one warning.
+
+As in 0.1.29, a pydantic `ValidationError` of a method leaves the connection open. This is
+also what a result that does not match its return annotation raises. The caller gets no
+reply, so set a timeout. Each method logs this once per connection.
 
 - `RpcChannel.close(code, reason)` accepts a status code and a reason. `close_code` and
   `close_reason` tell why a connection ended, also in the `on_disconnect` callbacks.

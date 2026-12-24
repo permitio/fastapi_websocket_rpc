@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from inspect import Signature, getmembers, ismethod, signature
 from typing import TYPE_CHECKING, Any, NoReturn, get_type_hints
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from fastapi_websocket_rpc.logger import get_logger
 from fastapi_websocket_rpc.rpc_methods import EXPOSED_BUILT_IN_METHODS, NoResponse
@@ -223,6 +223,7 @@ class RpcChannel:
         self._closed = asyncio.Event()
         self._socket_released = asyncio.Event()
         self._backlog = _Backlog()
+        self._methods_without_reply: set[str] = set()
         self._send_lock = asyncio.Lock()
         self._waiting_sends: set[asyncio.Timeout] = set()
         self._send_failed = False
@@ -357,6 +358,7 @@ class RpcChannel:
         call waits for its reply it reads on, and refuses the peer past 128 MiB.
 
         An error of a method or a connect callback closes the channel, then is raised here.
+        After a pydantic ValidationError of a method the caller only gets no reply.
         """
         try:
             async with asyncio.TaskGroup() as tasks:
@@ -452,6 +454,15 @@ class RpcChannel:
     async def _dispatch(self, message: RpcRequest) -> None:
         try:
             await _run_application_code(self.on_request, message)
+        except ValidationError as error:
+            # Released peers keep the connection here. Closing it would make them reconnect
+            # and repeat the call.
+            if message.method not in self._methods_without_reply:
+                self._methods_without_reply.add(message.method)
+                get_logger("RPC_CHANNEL").warning(
+                    f"RPC method {message.method!r} sent no reply (ValidationError)"
+                )
+            await self._notify_error(error)
         except Exception as error:
             if not (isinstance(error, RpcChannelClosedException) and self._is_over()):
                 await self._notify_error(error)

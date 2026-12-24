@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 from fastapi import FastAPI
+from pydantic import ValidationError
 from typing_extensions import override
 from websockets.asyncio.client import connect
 
@@ -18,6 +19,7 @@ from fastapi_websocket_rpc import (
     WebsocketRPCEndpoint,
     WebSocketsClientHandler,
 )
+from fastapi_websocket_rpc.rpc_methods import ProcessDetails
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket
 from tests.channel_test import Socket
 
@@ -40,6 +42,9 @@ class Methods(RpcMethodsBase):
 
     async def answer_with_the_wrong_type(self) -> int:
         return cast("int", cast("object", "text"))
+
+    async def validate_an_argument(self, pid: object) -> str:
+        return str(ProcessDetails.model_validate({"pid": pid}).pid)
 
     async def leave(self) -> None:
         await self.channel.close(4000, "bye")
@@ -72,7 +77,6 @@ def test_refusal_is_a_public_rpc_exception() -> None:
         ('{"method":"refuse","arguments":{"reason":"later","code":1013}}', (1013, "later")),
         ('{"method":"fail"}', (1011, "internal error")),
         ('{"method":"fail","arguments":{"wrong":1}}', (1011, "internal error")),
-        ('{"method":"answer_with_the_wrong_type"}', (1011, "internal error")),
         ('{"method":"unknown"}', (1008, "The requested RPC method is not available.")),
         ('{"method":"leave"}', (4000, "bye")),
     ],
@@ -96,6 +100,44 @@ async def test_peer_and_callbacks_learn_why_the_connection_ended(
     assert ended == [expected]
     assert len(_warnings(caplog)) == (0 if expected[0] == 4000 else 1)
     assert PRIVATE not in caplog.text
+
+
+async def test_validation_error_of_a_method_keeps_the_connection(
+    run_server: Server, caplog: pytest.LogCaptureFixture
+) -> None:
+    errors: list[Exception] = []
+
+    async def on_error(_channel: RpcChannel, error: Exception) -> None:
+        errors.append(error)
+
+    app = FastAPI()
+    WebsocketRPCEndpoint(Methods(), on_error=[on_error]).register_route(app)
+    expected = [
+        "RPC method 'answer_with_the_wrong_type' sent no reply (ValidationError)",
+        "RPC method 'validate_an_argument' sent no reply (ValidationError)",
+    ]
+    async with run_server(app) as uri:
+        for connection in range(1, 3):
+            async with WebSocketRpcClient(uri, retry_config=False) as client:
+                for _ in range(3):
+                    await client.channel.async_call("answer_with_the_wrong_type")
+                    await client.channel.async_call("validate_an_argument", {"pid": PRIVATE})
+                reply = await client.call("validate_an_argument", {"pid": 7}, timeout=3)
+                assert reply.result == "7"
+            assert _warnings(caplog) == expected * connection
+    assert [type(error) for error in errors] == [ValidationError] * 12
+    assert PRIVATE not in caplog.text
+
+
+async def test_error_callback_can_refuse_after_a_validation_error(run_server: Server) -> None:
+    async def on_error(_channel: RpcChannel, error: Exception) -> None:
+        raise RpcRefusedError("invalid argument") from error
+
+    app = FastAPI()
+    WebsocketRPCEndpoint(Methods(), on_error=[on_error]).register_route(app)
+    async with run_server(app) as uri, connect(uri) as ws:
+        await ws.send('{"request":{"method":"validate_an_argument","arguments":{"pid":"x"}}}')
+        assert await _closed_with(ws) == (1008, "invalid argument")
 
 
 @pytest.mark.parametrize("reason", ["a" * 200, "é" * 100, "a" + "🙂" * 50, "\ud800" * 200])
