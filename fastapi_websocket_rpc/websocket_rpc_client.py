@@ -183,6 +183,13 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
                 super().__init__(**options)
                 opening.append(self)
 
+            @override
+            def __setattr__(self, name: str, value: object) -> None:
+                super().__setattr__(name, value)
+                # The socket may appear only after the cancellation.
+                if name == "sock" and abandoned.is_set():
+                    _wake_reader(self)
+
         def open_connection() -> websocket.WebSocket:
             connection = self._client.create_connection(
                 uri, timeout=limit, class_=OpeningWebSocket, **connect_kwargs
