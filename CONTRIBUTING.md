@@ -74,8 +74,15 @@ GitHub release from a merged commit after the package version and release tag ag
 (`X.Y.Z` or `vX.Y.Z`). The [release workflow](.github/workflows/release.yml) runs the
 validation jobs and checks the wheel and source archive before upload.
 
+Releases of this repository are immutable, so a tag can be published only once. Publish
+only after CI passed on that commit of `master`. If the release workflow fails and the
+commit is good, correct the cause and re-run the failed jobs. If the fix needs a new commit,
+release it as the next version. While PyPI has no file of the version, the other form of the
+tag (`vX.Y.Z` instead of `X.Y.Z`) can publish the same version from the new commit.
+
 The PyPI project needs a trusted publisher for `permitio/fastapi_websocket_rpc`,
 workflow `release.yml`, environment `pypi`. The publish job uses GitHub OIDC and
-attests the artifacts. The verification job compares both PyPI downloads with the
+attests the artifacts. Check the trusted publisher on PyPI before the first release, because
+no other step tests it. The verification job compares both PyPI downloads with the
 tested artifacts and verifies their provenance and software bill of materials.
 If verification fails, check the published files before attempting another upload.
