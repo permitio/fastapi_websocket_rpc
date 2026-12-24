@@ -1,16 +1,22 @@
+import gc
 import sys
 from inspect import getmembers, iscoroutinefunction
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+from weakref import ref
 
 import pytest
 from pydantic import ValidationError
+from typing_extensions import override
 
 from fastapi_websocket_rpc import RpcChannel, RpcMethodsBase, RpcUtilityMethods
 from tests.channel_test import Socket
 from tests.wire_peer import NewlyAnsweredMethods, ResultMethods
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence  # noqa: TC004 - the name must be missing at run time.
+    from collections.abc import (
+        Callable,
+        Sequence,  # noqa: TC004 - the name must be missing at run time.
+    )
 
 # Python 3.14 gives both spellings of a union the same name.
 OPTIONAL, PIPE = ("Union", "Union") if sys.version_info >= (3, 14) else ("Optional", "unknown-type")
@@ -117,6 +123,57 @@ async def test_built_in_methods_keep_their_result_types() -> None:
     assert [transport.sent[-1].model_dump_json()] == frames(
         '"result":{"result":"a","result_type":"str","call_id":"saved"},"result_type":"Any"'
     )
+
+
+async def test_annotation_is_read_once_for_all_connections() -> None:
+    schemas = 0
+
+    class Text(str):
+        __slots__ = ()
+
+        @classmethod
+        def __get_pydantic_core_schema__(
+            cls, _source: object, handler: "Callable[[type], object]"
+        ) -> object:
+            nonlocal schemas
+            schemas += 1
+            return handler(str)
+
+    class Methods(RpcMethodsBase):
+        async def text(self) -> Text:
+            return Text("a")
+
+    for _ in range(3):
+        assert await sent_frames(Methods(), "text") == frames('"result":"a","result_type":"Text"')
+    assert schemas == 1
+
+
+async def test_methods_made_for_one_connection_are_released() -> None:
+    async def connect() -> ref[type]:
+        class Methods(RpcMethodsBase):
+            async def flag(self) -> bool:
+                return True
+
+        assert await sent_frames(Methods(), "flag") == frames(RELEASED_REPLIES["flag"])
+        return ref(Methods)
+
+    methods = await connect()
+    gc.collect()
+    assert methods() is None
+
+
+async def test_channel_can_choose_the_return_type() -> None:
+    class Channel(RpcChannel):
+        @override
+        def get_return_type(self, method: "Callable[..., object]") -> object:
+            return Any
+
+    transport = Socket()
+    channel = Channel(ResultMethods(), transport)
+    await channel.on_message({"request": {"method": "numbers", "call_id": "1"}})
+    [reply] = transport.sent
+    assert reply.response is not None
+    assert (reply.response.result, reply.response.result_type) == ([1, 2], "Any")
 
 
 if sys.version_info >= (3, 14):

@@ -6,9 +6,10 @@ import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from functools import partial
+from functools import cached_property, partial
 from inspect import Signature, getmembers, isfunction, ismethod, signature
 from typing import TYPE_CHECKING, Any, NoReturn, get_type_hints
+from weakref import WeakKeyDictionary
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -184,6 +185,41 @@ def _return_annotation(method: Callable[..., object]) -> object:
         return UNKNOWN_TYPE
 
 
+class _ReturnType:
+    """What the return annotation of a method decides about its replies."""
+
+    def __init__(self, method: Callable[..., object]) -> None:
+        self.annotation = _return_annotation(method)
+        self.hint: Any = self.annotation
+        if self.annotation is Signature.empty:
+            self.hint = str
+        elif isinstance(self.annotation, str):
+            try:
+                self.hint = get_type_hints(_without_partial(method))["return"]
+            except NameError:
+                # TYPE_CHECKING-only imports can leave unrelated argument annotations unresolved.
+                self.hint = Any
+
+    @cached_property
+    def adapter(self) -> TypeAdapter[Any]:
+        return TypeAdapter(self.hint)
+
+
+# Reading an annotation takes longer than the rest of a quick request, so do it once.
+_return_types: WeakKeyDictionary[Callable[..., object], _ReturnType] = WeakKeyDictionary()
+
+
+def _return_type_of(method: Callable[..., object]) -> _ReturnType:
+    function = _without_partial(method)
+    function = getattr(function, "__func__", function)
+    if not isfunction(function):
+        return _ReturnType(method)
+    known = _return_types.get(function)
+    if known is None:
+        known = _return_types[function] = _ReturnType(method)
+    return known
+
+
 OnConnectCallback = Callable[["RpcChannel"], Awaitable[object]]
 OnDisconnectCallback = Callable[["RpcChannel"], Awaitable[object]]
 OnErrorCallback = Callable[["RpcChannel", Exception], Awaitable[object]]
@@ -344,16 +380,7 @@ class RpcChannel:
 
     def get_return_type(self, method: Callable[..., object]) -> object:
         """Resolve the method's annotated return type, defaulting to text."""
-        annotation = _return_annotation(method)
-        if annotation is Signature.empty:
-            return str
-        if not isinstance(annotation, str):
-            return annotation
-        try:
-            return get_type_hints(_without_partial(method))["return"]
-        except NameError:
-            # TYPE_CHECKING-only imports can leave unrelated argument annotations unresolved.
-            return Any
+        return _return_type_of(method).hint
 
     async def send(self, data: RpcMessage) -> None:
         """Send an envelope to the peer, after those whose send started earlier.
@@ -709,16 +736,20 @@ class RpcChannel:
         result = await method(**(message.arguments or {}))
         if result is NoResponse:
             return
+        declared = _return_type_of(method)
         result_type = self.get_return_type(method)
-        validated = (
-            str(result) if result_type is str else TypeAdapter(result_type).validate_python(result)
-        )
+        if result_type is str:
+            validated = str(result)
+        else:
+            # A subclass can override get_return_type.
+            adapter = declared.adapter if result_type is declared.hint else TypeAdapter(result_type)
+            validated = adapter.validate_python(result)
         response = RpcResponse(
             call_id=message.call_id,
             result=validated,
             result_type=(
                 UNKNOWN_TYPE
-                if isinstance(_return_annotation(method), str)
+                if isinstance(declared.annotation, str)
                 else getattr(result_type, "__name__", UNKNOWN_TYPE)
             ),
         )
