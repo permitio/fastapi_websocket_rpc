@@ -24,7 +24,6 @@ from fastapi_websocket_rpc import (
     WebsocketRPCEndpoint,
 )
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket
-from fastapi_websocket_rpc.utils import pydantic_serialize
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Sequence
@@ -205,7 +204,7 @@ class PeerMethods(ResultMethods, RpcUtilityMethods):
 class BinarySerializingWebSocket(JsonSerializingWebSocket):
     @override
     def _serialize(self, msg: "RpcMessage") -> bytes:
-        return pydantic_serialize(msg).encode()
+        return msg.model_dump_json().encode()
 
 
 def transport_of(socket: object) -> Any:  # noqa: ANN401 - the releases have no common type.

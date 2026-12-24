@@ -90,9 +90,6 @@ ban-relative-imports = "all"
 "fastapi_websocket_rpc/websocket_rpc_endpoint.py" = [
     "PLR0913", # Constructor options select transports and callback hooks.
 ]
-"fastapi_websocket_rpc/utils.py" = [
-    "FBT001", "FBT002", # Existing public case conversion takes a positional lower flag.
-]
 "tests/**/*.py" = [
     "S101", # pytest rewrites assertions.
     "D", # Test names describe the behavior.

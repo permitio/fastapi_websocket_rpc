@@ -13,7 +13,6 @@ from fastapi_websocket_rpc import (
     WebsocketRPCEndpoint,
 )
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket
-from fastapi_websocket_rpc.utils import pydantic_serialize
 
 if TYPE_CHECKING:
     from fastapi_websocket_rpc.schemas import RpcMessage
@@ -23,7 +22,7 @@ if TYPE_CHECKING:
 class BinarySerializingWebSocket(JsonSerializingWebSocket):
     @override
     def _serialize(self, msg: RpcMessage) -> bytes:
-        return pydantic_serialize(msg).encode()
+        return msg.model_dump_json().encode()
 
 
 async def test_binary_rpc(run_server: Server) -> None:

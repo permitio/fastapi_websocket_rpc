@@ -93,12 +93,13 @@ sends the same headers and cookies to every target.
 - `OnConnectCallback`, `OnDisconnectCallback` and `OnErrorCallback` are types, no longer
   functions.
 - `EXPOSED_BUILT_IN_METHODS` is a `frozenset`, so you cannot add methods to it.
-- `RandomUtils.random_datetime()` returns a time in UTC unless a bound says otherwise. It
-  returned a local time without a time zone.
 - These names are gone: `requests`, `responses` and `logerror` of `WebSocketRpcClient`,
-  `is_pydantic_pre_v2` in `utils`, `LoggingMode`, `LoggingConfig.config_template` and
-  `LoggingConfig.UVICORN_LOGGERS` in `logger`, and the `logger` variable of each module.
-  `client.channel` has the `requests` and `responses` of the connection.
+  `LoggingMode`, `LoggingConfig.config_template` and `LoggingConfig.UVICORN_LOGGERS` in
+  `logger`, and the `logger` variable of each module. `client.channel` has the `requests`
+  and `responses` of the connection.
+- Only `gen_uid` is left in `utils`. `RandomUtils`, `StringUtils`, `gen_token`,
+  `pydantic_serialize`, `pydantic_parse` and `is_pydantic_pre_v2` are gone. Use the
+  `secrets` module for tokens, and `model_dump_json()` and `model_validate()` of Pydantic.
 
 The package now has type hints for type checkers.
 
