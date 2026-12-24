@@ -30,9 +30,8 @@ htmlcov/
 *.tfstate*
 credentials*.json
 
-# Workflow tests and generated previews
+# Workflow tests
 node_modules/
-slack-previews/
 
 # Editors and OS files
 .DS_Store

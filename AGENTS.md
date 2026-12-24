@@ -7,7 +7,7 @@ Use the environment in [Contributing](CONTRIBUTING.md). The distribution name is
   protocol change. Cover disconnects, timeouts, invalid messages and callbacks.
 - Keep RPC method arguments named and data JSON-compatible. Treat all peer input as
   untrusted. Avoid logging connection URLs, headers, payloads or raw exception text.
-- Use loopback and synthetic fixtures. Never send preview messages to real webhooks.
+- Use loopback and synthetic fixtures. Never send test messages to real webhooks.
 - Keep Python dependencies in `pyproject.toml` and Node.js tooling in the private root
   `package.json`. Commit the corresponding lockfile with dependency changes.
 - Keep publishing separate from ordinary changes. Do not create a release or modify
