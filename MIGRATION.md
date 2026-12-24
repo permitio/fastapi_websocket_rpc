@@ -90,7 +90,7 @@ sends the same headers and cookies to every target.
   In 0.1.29 it waited for an ID that never came.
 - The `client_id` given to `WebsocketRPCEndpoint.main_loop` is in `channel.context`.
 - The socket given to `RpcChannel`, and a transport class, must derive from `SimpleWebSocket`.
-  The channel reads its `close_code`, `close_reason` and `received_size`.
+  The channel reads its `close_code` and `close_reason`.
 - The client and the endpoint copy the lists of callbacks. Adding to your list later has no
   effect.
 - `OnConnectCallback`, `OnDisconnectCallback` and `OnErrorCallback` are types, no longer
@@ -183,7 +183,7 @@ reply, so set a timeout. Each method logs this once per connection.
 A method can now call the peer and wait for the reply while more requests arrive. Requests
 still run one at a time, in order. The [README](README.md) has the limits of the backlog.
 Requests that wait when the peer disconnects do not run, and the one that runs is cancelled.
-A custom serializing socket reports `received_size` to have its messages counted in full.
+With a custom serializing socket, waiting requests stay decoded and count with that larger size.
 
 Test both sides of a call, including authentication failures, callback delivery and
 disconnects. The [examples](examples/) include a custom route and a client that sends headers.

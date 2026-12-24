@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from functools import cached_property, partial
 from inspect import Signature, getmembers, isfunction, ismethod, signature
+from sys import getsizeof
 from typing import TYPE_CHECKING, Any, NoReturn, get_type_hints
 from weakref import WeakKeyDictionary
 
@@ -16,11 +18,12 @@ from pydantic import TypeAdapter, ValidationError
 from fastapi_websocket_rpc.logger import describe_error, get_logger
 from fastapi_websocket_rpc.rpc_methods import EXPOSED_BUILT_IN_METHODS, NoResponse
 from fastapi_websocket_rpc.schemas import RpcMessage, RpcRequest, RpcResponse
+from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket
 from fastapi_websocket_rpc.utils import gen_uid
 
 if TYPE_CHECKING:
     from fastapi_websocket_rpc.rpc_methods import RpcMethodsBase
-    from fastapi_websocket_rpc.simplewebsocket import SimpleWebSocket
+    from fastapi_websocket_rpc.simplewebsocket import Frame, SimpleWebSocket
 
 POLICY_VIOLATION = 1008
 INTERNAL_ERROR = 1011
@@ -31,7 +34,7 @@ MAX_CLOSE_REASON_BYTES = 123
 # A peer that does not read its messages never gets the close frame.
 CLOSE_TIMEOUT_SECONDS = 20
 
-# Requests wait for their turn in memory. Each counts as its message plus the overhead.
+# Requests wait for their turn in memory. Each counts as what it holds plus the overhead.
 REQUEST_OVERHEAD_BYTES = 1024
 # Past this size the channel stops reading, unless a local call waits for its reply.
 PAUSE_READING_BYTES = 16 * 1024 * 1024
@@ -272,27 +275,57 @@ def _count_cancellations() -> int:
     return 0 if task is None else task.cancelling()
 
 
+def _decoded_size(request: RpcRequest) -> int:
+    """Estimate the memory of a request, exactly enough to compare it with the limit."""
+    size = 0
+    parts: list[object] = [request.method, request.call_id, request.arguments]
+    # The limit also ends a value that contains itself.
+    while parts and size <= MAX_BACKLOG_BYTES:
+        part = parts.pop()
+        size += getsizeof(part)
+        if isinstance(part, dict):
+            parts.extend(part)
+            parts.extend(part.values())
+        elif isinstance(part, (list, tuple, set, frozenset)):
+            parts.extend(part)
+    return size
+
+
 class _Backlog:
-    """Requests that wait for their turn, in order."""
+    """Requests that wait for their turn, in order.
+
+    One that waits is kept as its frame if possible, because the decoded form takes more
+    memory.
+    """
 
     def __init__(self) -> None:
-        self._requests: asyncio.Queue[tuple[RpcRequest, int]] = asyncio.Queue()
+        self._requests: asyncio.Queue[tuple[RpcRequest | Frame, int]] = asyncio.Queue()
         self._bytes = 0
         self._changed = asyncio.Event()
+        self._worker_is_idle = False
 
-    def put(self, request: RpcRequest, message_bytes: int) -> None:
-        size = message_bytes + REQUEST_OVERHEAD_BYTES
+    def put(self, request: RpcRequest, frame: Frame | None) -> None:
+        if self._worker_is_idle:
+            self._worker_is_idle = False
+            self._requests.put_nowait((request, 0))
+            return
+        waiting = request if frame is None else frame
+        size = _decoded_size(request) if frame is None else getsizeof(frame)
+        size += REQUEST_OVERHEAD_BYTES
         # A single request is never too much: the transport limits the size of a message.
         if self._bytes and self._bytes + size > MAX_BACKLOG_BYTES:
             raise RpcRefusedError("too many requests are waiting")
         self._bytes += size
-        self._requests.put_nowait((request, size))
+        self._requests.put_nowait((waiting, size))
 
     async def get(self) -> RpcRequest:
-        request, size = await self._requests.get()
+        self._worker_is_idle = self._requests.empty()
+        waiting, size = await self._requests.get()
         self._bytes -= size
         self.notify()
-        return request
+        if isinstance(waiting, RpcRequest):
+            return waiting
+        return RpcRequest.model_validate(json.loads(waiting)["request"])
 
     def is_full(self) -> bool:
         return self._bytes >= PAUSE_READING_BYTES
@@ -486,6 +519,10 @@ class RpcChannel:
         16 MiB of waiting requests it stops reading until some of them ran. While a local
         call waits for its reply it reads on, and refuses the peer past 128 MiB.
 
+        A request that waits keeps its frame and is decoded again for its turn. With a
+        custom serializing socket or receive() it keeps the decoded message, which counts
+        with its larger size.
+
         An error of a method or a connect callback closes the channel, then is raised here.
         After a pydantic ValidationError of a method the caller only gets no reply.
         """
@@ -517,6 +554,8 @@ class RpcChannel:
                     await self.on_response(message.response)
                 if message.request is not None:
                     await self._enqueue(message.request)
+                # Otherwise it stays in memory until the next message arrives.
+                del message
                 while self._backlog.is_full() and not self._awaited and not self._is_over():
                     await self._backlog.wait_for_change()
         finally:
@@ -525,10 +564,21 @@ class RpcChannel:
 
     async def _enqueue(self, request: RpcRequest) -> None:
         try:
-            self._backlog.put(request, self.socket.received_size)
+            self._backlog.put(request, self._received_frame())
         except RpcRefusedError as refusal:
             await self._stop_reading(refusal)
             raise
+
+    def _received_frame(self) -> Frame | None:
+        """Return the frame of the last message if it is certain how to decode it again."""
+        socket = self.socket
+        # A subclass can change what recv returns, or decode with a state.
+        if type(socket) is not JsonSerializingWebSocket:
+            return None
+        # ty does not consider that a subclass of this channel can override the method.
+        if type(self).receive is not RpcChannel.receive:  # ty: ignore[redundant-condition-strict]
+            return None
+        return socket.received_frame
 
     def _expect_reply(self, promise: RpcPromise, expected: bool) -> None:
         if expected:

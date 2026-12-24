@@ -26,14 +26,6 @@ class SimpleWebSocket(ABC, Generic[Outgoing, Incoming]):
         """Reason the connection ended with, None while open or if unknown."""
         return None
 
-    @property
-    def received_size(self) -> int:
-        """Size of the last message that recv returned, 0 if unknown.
-
-        The channel uses it to bound the memory of requests that wait for their turn.
-        """
-        return 0
-
     @abstractmethod
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
         """Open the transport with the supplied connection options."""
@@ -67,11 +59,16 @@ Transport = SimpleWebSocket[Frame, Frame]
 
 
 class JsonSerializingWebSocket(SimpleWebSocket["RpcMessage", object]):
-    """Encode RPC envelopes as JSON and decode incoming frames."""
+    """Encode RPC envelopes as JSON and decode incoming frames.
+
+    Attributes:
+        received_frame: The frame of the message that recv returned last, None while recv
+            waits for the next one.
+    """
 
     def __init__(self, websocket: Transport) -> None:
         self._websocket = websocket
-        self._received_size = 0
+        self.received_frame: Frame | None = None
 
     @property
     @override
@@ -84,12 +81,6 @@ class JsonSerializingWebSocket(SimpleWebSocket["RpcMessage", object]):
     def close_reason(self) -> str | None:
         """Close reason of the wrapped transport."""
         return self._websocket.close_reason
-
-    @property
-    @override
-    def received_size(self) -> int:
-        """Length of the last encoded message."""
-        return self._received_size
 
     @override
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
@@ -110,10 +101,11 @@ class JsonSerializingWebSocket(SimpleWebSocket["RpcMessage", object]):
     @override
     async def recv(self) -> object | None:
         """Decode the next frame, preserving transport disconnects."""
+        self.received_frame = None
         msg = await self._websocket.recv()
         if msg is None:
             return None
-        self._received_size = len(msg)
+        self.received_frame = msg
         try:
             decoded = self._deserialize(msg)
         except RecursionError as error:

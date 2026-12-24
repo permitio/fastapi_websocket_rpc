@@ -132,8 +132,9 @@ The [bidirectional examples][examples] show how to use
 - **Bursts** — Each side runs the requests of its peer one at a time, in order.
   Requests that arrive meanwhile wait in memory. Past 16 MiB of them the channel stops
   reading until some of them ran. While a method waits for a reply from the peer it reads on,
-  and closes the connection with 1008 past 128 MiB. Each request counts as the length of its
-  message plus 1 KiB.
+  and closes the connection with 1008 past 128 MiB. Each request counts as the memory of its
+  message plus 1 KiB. With a custom `serializing_socket_cls` it counts as the memory of the
+  decoded message.
 - **Logs** — Set `WS_RPC_LOGGING` before starting the process. Choose `SIMPLE`,
   `UVICORN`, or `NO_LOGS`. The optional `loguru` extra enables `LOGURU`. To log the same
   way, call `get_logger(name)` of `fastapi_websocket_rpc.logger`.

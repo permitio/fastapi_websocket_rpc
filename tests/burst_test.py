@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import json
+import tracemalloc
 from typing import TYPE_CHECKING
 
 import pytest
@@ -18,6 +21,7 @@ from fastapi_websocket_rpc import (
 )
 from fastapi_websocket_rpc.rpc_methods import NoResponse
 from fastapi_websocket_rpc.schemas import RpcResponse
+from fastapi_websocket_rpc.simplewebsocket import Frame, JsonSerializingWebSocket, SimpleWebSocket
 from tests.channel_test import Socket
 
 if TYPE_CHECKING:
@@ -97,14 +101,9 @@ class ScriptedSocket(Socket):
     def __init__(self, count: int, size: int = 0) -> None:
         super().__init__()
         self.count = count
-        self.size = size
+        self.padding = "x" * size
         self.delivered = 0
         self.closed = asyncio.Event()
-
-    @property
-    @override
-    def received_size(self) -> int:
-        return self.size
 
     @override
     async def recv(self) -> object | None:
@@ -112,7 +111,7 @@ class ScriptedSocket(Socket):
             await self.closed.wait()
             return None
         self.delivered += 1
-        return {"request": {"method": "work"}}
+        return {"request": {"method": "work", "call_id": self.padding}}
 
     @override
     async def close(self, code: int = 1000, reason: str = "") -> None:
@@ -300,3 +299,156 @@ async def test_quick_requests_share_a_turn_of_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert 90 <= await turns_of_other_tasks(monkeypatch, seconds_per_request=0.0001) <= 110
+
+
+class FrameTransport(SimpleWebSocket[Frame, Frame]):
+    """Deliver encoded frames, then stay open until closed."""
+
+    def __init__(self, frames: list[Frame]) -> None:
+        self.frames = frames
+        self.closed = asyncio.Event()
+
+    @override
+    async def connect(self, uri: str, **connect_kwargs: object) -> None:
+        pass
+
+    @override
+    async def send(self, msg: Frame) -> None:
+        pass
+
+    @override
+    async def recv(self) -> Frame | None:
+        if not self.frames:
+            await self.closed.wait()
+            return None
+        return self.frames.pop(0)
+
+    @override
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        self.closed.set()
+
+
+class Collector(RpcMethodsBase):
+    """Keep the values that arrive once released."""
+
+    def __init__(self) -> None:
+        self.values: list[object] = []
+        self.resume = asyncio.Event()
+
+    async def collect(self, value: object) -> type[NoResponse]:
+        await self.resume.wait()
+        self.values.append(value)
+        return NoResponse
+
+
+def _collect(value: object) -> str:
+    return json.dumps({"request": {"method": "collect", "arguments": {"value": value}}})
+
+
+async def test_waiting_requests_take_about_the_memory_of_their_messages() -> None:
+    nested: object = []
+    for _ in range(50):
+        nested = [nested]
+    frames: list[Frame] = [_collect([nested] * 500) for _ in range(10)]
+    size = sum(len(frame) for frame in frames)
+    transport = FrameTransport(frames)
+    channel = RpcChannel(Collector(), JsonSerializingWebSocket(transport))
+    tracemalloc.start()
+    try:
+        # The first request runs, so it is decoded. The frames themselves are not counted.
+        transport.frames.insert(0, _collect(None))
+        serving = asyncio.create_task(channel.serve())
+        await _settle()
+        assert transport.frames == []
+        gc.collect()
+        assert tracemalloc.get_traced_memory()[0] < size
+    finally:
+        tracemalloc.stop()
+    await channel.close()
+    await asyncio.wait_for(serving, 3)
+
+
+class Rewriting(JsonSerializingWebSocket):
+    """Change what recv returns, as a socket that decrypts or checks messages does."""
+
+    @override
+    async def recv(self) -> object | None:
+        message = await super().recv()
+        if isinstance(message, dict):
+            message["request"]["arguments"]["value"] += 100
+        return message
+
+
+class Counting(JsonSerializingWebSocket):
+    """Decode with a state that a second decoding of the same frame would change."""
+
+    decoded = 0
+
+    @override
+    def _deserialize(self, buffer: Frame) -> object:
+        message = super()._deserialize(buffer)
+        assert isinstance(message, dict)
+        message["request"]["arguments"]["value"] += self.decoded * 100
+        self.decoded += 1
+        return message
+
+
+@pytest.mark.parametrize(
+    ("socket_class", "expected"),
+    [
+        (JsonSerializingWebSocket, [0, 1, 2, 3, 4]),
+        (Rewriting, [100, 101, 102, 103, 104]),
+        (Counting, [0, 101, 202, 303, 404]),
+    ],
+)
+async def test_waiting_requests_keep_what_the_socket_decoded(
+    socket_class: type[JsonSerializingWebSocket], expected: list[int]
+) -> None:
+    methods = Collector()
+    transport = FrameTransport([_collect(number) for number in range(5)])
+    channel = RpcChannel(methods, socket_class(transport))
+    serving = asyncio.create_task(channel.serve())
+    await _settle()
+    assert transport.frames == []
+    methods.resume.set()
+    await _settle()
+    assert methods.values == expected
+    await channel.close()
+    await asyncio.wait_for(serving, 3)
+
+
+async def test_waiting_requests_keep_what_the_channel_received() -> None:
+    class Channel(RpcChannel):
+        @override
+        async def receive(self) -> object | None:
+            message = await super().receive()
+            return message and {"request": {"method": "collect", "arguments": {"value": "checked"}}}
+
+    methods = Collector()
+    methods.resume.set()
+    transport = FrameTransport([_collect("raw") for _ in range(3)])
+    channel = Channel(methods, JsonSerializingWebSocket(transport))
+    serving = asyncio.create_task(channel.serve())
+    await _settle()
+    assert methods.values == ["checked"] * 3
+    await channel.close()
+    await asyncio.wait_for(serving, 3)
+
+
+async def test_decoded_messages_count_with_everything_they_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rpc_channel, "PAUSE_READING_BYTES", 100_000)
+
+    class Custom(JsonSerializingWebSocket):
+        """The channel cannot know how to decode a frame of this socket again."""
+
+    # Each has about 200 bytes of text and 6 KB of lists.
+    frames: list[Frame] = [_collect([[] for _ in range(100)]) for _ in range(100)]
+    transport = FrameTransport(frames)
+    channel = RpcChannel(Collector(), Custom(transport))
+    serving = asyncio.create_task(channel.serve())
+    await _settle()
+    assert 80 < len(transport.frames) < 95
+    await channel.close()
+    await asyncio.wait_for(serving, 3)
