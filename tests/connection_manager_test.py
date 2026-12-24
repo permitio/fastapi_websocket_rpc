@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 import pytest
 from fastapi import FastAPI, WebSocket
+from typing_extensions import override
 from websockets.asyncio.client import connect
 
 from fastapi_websocket_rpc import (
@@ -63,3 +65,28 @@ async def test_disconnect_of_an_unknown_socket_keeps_the_others(run_server: Serv
 
     async with run_server(app) as uri, connect(uri) as ws:
         assert [message async for message in ws] == ["1", "0"]
+
+
+async def test_disconnect_callbacks_run_when_the_manager_fails(run_server: Server) -> None:
+    class Manager(ConnectionManager):
+        @override
+        def disconnect(self, websocket: WebSocket) -> None:
+            raise RuntimeError("no such connection")
+
+    ended = asyncio.Event()
+
+    async def on_disconnect(_channel: object) -> None:
+        ended.set()
+
+    endpoint = WebsocketRPCEndpoint(manager=Manager(), on_disconnect=[on_disconnect])
+    app = FastAPI()
+
+    @app.websocket("/ws")
+    async def route(websocket: WebSocket) -> None:
+        with pytest.raises(RuntimeError, match="no such connection"):
+            await endpoint.main_loop(websocket)
+
+    async with run_server(app) as uri:
+        async with WebSocketRpcClient(uri, retry_config=False):
+            pass
+        await asyncio.wait_for(ended.wait(), 3)

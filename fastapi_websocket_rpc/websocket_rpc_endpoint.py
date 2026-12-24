@@ -201,8 +201,10 @@ class WebsocketRPCEndpoint:
 
     async def handle_disconnect(self, websocket: WebSocket, channel: RpcChannel) -> None:
         """Unregister the connection before notifying disconnect observers."""
-        self.manager.disconnect(websocket)
-        await channel.on_disconnect()
+        try:
+            self.manager.disconnect(websocket)
+        finally:
+            await channel.on_disconnect()
 
     def register_route(self, router: FastAPI | APIRouter, path: str = "/ws") -> None:
         """Add a WebSocket route to an application or router."""
