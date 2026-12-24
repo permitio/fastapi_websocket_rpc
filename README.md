@@ -14,8 +14,8 @@ In a Python project, install the package and an ASGI server for the example.
 uv add fastapi-websocket-rpc uvicorn
 ```
 
-The code on `master` requires Python 3.11 or later and Pydantic 2. For changes since
-the last published package, see the [upgrade notes][migration].
+Version 1.0.0 requires Python 3.11 or later and Pydantic 2. To update from 0.1.x, read
+the [upgrade notes][migration].
 
 ## Make a call
 
@@ -106,19 +106,24 @@ The [bidirectional examples][examples] show how to use
 ## Configure a connection
 
 - **Deadlines** — Set `default_response_timeout` in seconds or call
-  `await client.call("greet", {"name": "Ada"}, timeout=5)`. A timeout only stops
-  the local wait. Check whether a remote operation completed before retrying it.
-- **Transport** — The default client uses `websockets`. On `master`, it accepts
+  `await client.call("greet", {"name": "Ada"}, timeout=5)`. Without a reply in
+  time the call raises `TimeoutError`. A timeout only stops the local wait. Check whether a
+  remote operation completed before retrying it.
+- **Errors** — An error of a method, other than a Pydantic `ValidationError`, closes the
+  connection. The waiting caller gets `RpcChannelClosedException`, and the peer sees code 1011
+  without the text of the error. Raise `RpcRefusedError(reason)` to close with 1008 and a
+  reason that the peer sees. Pass `on_error=[callback]` to see the exceptions on your side.
+- **Transport** — The default client uses `websockets`. It accepts
   `additional_headers` and `proxy` as connection options. For the alternative transport,
   install `uv add 'fastapi-websocket-rpc[websocket-client]'` and pass
   `websocket_client_handler_cls=ProxyEnabledWebSocketClientHandler` to the client.
-- **Bursts** — On `master`, each side runs the requests of its peer one at a time, in order.
+- **Bursts** — Each side runs the requests of its peer one at a time, in order.
   Requests that arrive meanwhile wait in memory. Past 16 MiB of them the channel stops
   reading until some of them ran. While a method waits for a reply from the peer it reads on,
   and closes the connection with 1008 past 128 MiB. Each request counts as the length of its
   message plus 1 KiB.
 - **Logs** — Set `WS_RPC_LOGGING` before starting the process. Choose `SIMPLE`,
-  `UVICORN`, or `NO_LOGS`. On `master`, the optional `loguru` extra enables `LOGURU`.
+  `UVICORN`, or `NO_LOGS`. The optional `loguru` extra enables `LOGURU`.
 
 ## Before exposing an endpoint
 
