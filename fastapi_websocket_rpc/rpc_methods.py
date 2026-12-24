@@ -28,7 +28,7 @@ class RpcMethodsBase:
     The return annotation of a method decides its reply. Pydantic validates the returned
     value against it and `result_type` carries its name. With `-> str` the peer receives
     `str(value)`. Without an annotation it receives the value as with `-> Any`, but
-    `str(value)` if it runs a version before 1.0, if JSON cannot carry the value, or if the
+    `str(value)` if it runs a version before 0.2, if JSON cannot carry the value, or if the
     value is an iterator. An iterator inside another value is consumed and sent. The value
     of a model or dataclass includes the fields that `str()` leaves out, such as those with
     `repr=False`. Annotate the method or return only what the peer may see. A string

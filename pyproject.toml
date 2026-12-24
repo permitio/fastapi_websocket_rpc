@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "fastapi-websocket-rpc"
-version = "1.0.0"
+version = "0.2.0"
 authors = [{ name = "Permit.io", email = "support@permit.io" }]
 maintainers = [{ name = "Permit.io", email = "support@permit.io" }]
 description = "Bidirectional JSON RPC channels over WebSockets and FastAPI"

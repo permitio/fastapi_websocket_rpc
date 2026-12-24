@@ -12,7 +12,7 @@ class RpcRequest(BaseModel):
 
     Attributes:
         typed_results: The caller accepts the value of a method without a return annotation.
-            Versions before 1.0 neither send nor read this, and get the value as text.
+            Versions before 0.2 neither send nor read this, and get the value as text.
     """
 
     method: str

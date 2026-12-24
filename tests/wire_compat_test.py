@@ -258,7 +258,7 @@ def without_ids(frame: str | bytes) -> str:
 
 
 def without_mark(request: str) -> str:
-    """Remove what tells a peer since 1.0 that it may answer with values."""
+    """Remove what tells a peer since 0.2 that it may answer with values."""
     mark = ',"typed_results":true'
     assert request.count(mark) == 1
     return request.replace(mark, "")

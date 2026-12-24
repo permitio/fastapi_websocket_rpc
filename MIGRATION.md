@@ -1,6 +1,6 @@
-# Moving from 0.1.29 to 1.0.0
+# Moving from 0.1.29 to 0.2.0
 
-Clients and servers of 0.1.x and 1.0.0 work together, so you can update them one at a time.
+Clients and servers of 0.1.x and 0.2.0 work together, so you can update them one at a time.
 
 This page starts with what you must change. Then it lists what behaves differently without a
 change in your code, and it ends with what is new.
@@ -10,8 +10,8 @@ change in your code, and it ends with what is new.
 - Use Python 3.11 or later. Recreate your virtual environment when you change the version.
 - Use Pydantic 2 models for structured values. Replace `parse_obj(data)` with
   `model_validate(data)`, and use `model_dump(mode="json")` for JSON-compatible dictionaries.
-- `fastapi-websocket-pubsub` 1.0.1 and earlier need a version below 1 of this package. Update
-  the two together.
+- `fastapi-websocket-pubsub` 1.0.1 and earlier were made for 0.1.x. Update the two together, or pin
+  `fastapi-websocket-rpc==0.1.29` until you do.
 - [pyproject.toml](pyproject.toml) has the ranges of the other dependencies. `packaging` is no
   longer one of them.
 - The `LOGURU` logging mode needs the `loguru` extra. Without it, `set_mode` raises a
@@ -37,7 +37,7 @@ change in your code, and it ends with what is new.
 
 ### Methods without a return annotation
 
-Such a method now sends its value if both sides run 1.0. In 0.1.29 it sent `str(value)`, and
+Such a method now sends its value if both sides run 0.2. In 0.1.29 it sent `str(value)`, and
 it still does if the other side runs 0.1.x. The change starts by itself as soon as both sides
 are updated.
 

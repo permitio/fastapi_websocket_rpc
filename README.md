@@ -14,7 +14,7 @@ In a Python project, install the package and an ASGI server for the example.
 uv add fastapi-websocket-rpc uvicorn
 ```
 
-Version 1.0.0 requires Python 3.11 or later and Pydantic 2. It is tested on Python 3.11
+Version 0.2.0 requires Python 3.11 or later and Pydantic 2. It is tested on Python 3.11
 to 3.15. To update from 0.1.x, read the [upgrade notes][migration]. The public API is every
 name that `fastapi_websocket_rpc` itself exports, plus the names in this README and in the
 upgrade notes.
@@ -76,7 +76,7 @@ The return annotation of a method decides what the caller receives.
 
 | Annotation | `result` | `result_type` |
 | --- | --- | --- |
-| none | the value as it is, or `str(value)` for a caller before 1.0 | `"Any"`, or `"str"` for text |
+| none | the value as it is, or `str(value)` for a caller before 0.2 | `"Any"`, or `"str"` for text |
 | `-> str` | `str(value)` | `"str"` |
 | `-> bool`, `-> int`, `-> dict[str, int]` | the validated value | `"bool"`, `"int"`, `"dict"` |
 | `-> None` | `null` | `"unknown-type"` |
@@ -86,9 +86,9 @@ The return annotation of a method decides what the caller receives.
 | `-> Optional[int]`, `-> int \| None` | the validated value or `null` | depends on the Python version |
 | `-> "Model"`, or any annotation under `from __future__ import annotations` | as for the same annotation without quotes | `"unknown-type"` |
 
-Annotate every method if callers may run a version before 1.0. Without an annotation they
+Annotate every method if callers may run a version before 0.2. Without an annotation they
 get text, so `return a + b` sends `"3"` and `return None` sends `"None"`. The method's side
-then logs a warning, once per method in each process. A 1.0 caller gets such text from a
+then logs a warning, once per method in each process. A 0.2 caller gets such text from a
 method on 0.1.x. It also gets text, with the `result_type` `"str"`, for a value that JSON
 cannot carry, such as `nan`, a list with `nan`, or an object that is no model or dataclass.
 An iterator, such as an open file, is also sent as text. A client in another language gets

@@ -3,7 +3,7 @@
 The [PyPI history][pypi] lists published distributions. See [GitHub releases][releases]
 for earlier notes and source archives.
 
-## 1.0.0
+## 0.2.0
 
 Read [MIGRATION.md](MIGRATION.md) before you update. Peers that run 0.1.x keep working.
 
@@ -16,7 +16,7 @@ and @Stephen-Psaradellis ([#60](https://github.com/permitio/fastapi_websocket_rp
 - Requires Python 3.11 or later, Pydantic 2.12 (2.14 on Python 3.15), FastAPI 0.135,
   Starlette 1.3.1, Tenacity 9 and websockets 17.4.
 - A method without a return annotation sends its value instead of `str(value)` when both
-  sides run 1.0. A peer that runs 0.1.x, or a client of your own that does not ask for values,
+  sides run 0.2. A peer that runs 0.1.x, or a client of your own that does not ask for values,
   still gets the text, and the method's side logs a warning. The value can contain fields
   that the text left out, so check these methods before you update.
 - A method can call its caller back and wait for the reply. Requests run one at a time, in

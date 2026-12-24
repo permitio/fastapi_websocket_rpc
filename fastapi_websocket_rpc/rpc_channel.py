@@ -287,7 +287,7 @@ def _unannotated_result(
         declared.warned_about_text = True
         get_logger("RPC_CHANNEL").warning(
             f"RPC method {request.method!r} has no return annotation, and its result was sent as "
-            "text because the peer did not ask for typed results. Versions before 1.0 and clients "
+            "text because the peer did not ask for typed results. Versions before 0.2 and clients "
             "of your own may not do so. Annotate the method, or send typed_results in the requests."
         )
     return text, str.__name__
