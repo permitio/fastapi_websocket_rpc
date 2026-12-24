@@ -81,12 +81,24 @@ the limit. The `websocket-client` transport has no such limit.
 - `OnConnectCallback`, `OnDisconnectCallback` and `OnErrorCallback` are types, no longer
   functions.
 - `EXPOSED_BUILT_IN_METHODS` is a `frozenset`, so you cannot add methods to it.
+- `RandomUtils.random_datetime()` returns a time in UTC unless a bound says otherwise. It
+  returned a local time without a time zone.
 - These names are gone: `requests`, `responses` and `logerror` of `WebSocketRpcClient`,
   `is_pydantic_pre_v2` in `utils`, `LoggingMode`, `LoggingConfig.config_template` and
   `LoggingConfig.UVICORN_LOGGERS` in `logger`, and the `logger` variable of each module.
   `client.channel` has the `requests` and `responses` of the connection.
 
 The package now has type hints for type checkers.
+
+## Logging
+
+The loggers keep their names under `fastapi_ws_rpc`. The endpoint no longer logs a line for
+each client that connects or leaves. Use the `on_connect` and `on_disconnect` callbacks.
+
+- The `NO_LOGS` and `UVICORN` modes no longer disable the other loggers of the process.
+- `UVICORN` writes through the handlers of Uvicorn. In a process without Uvicorn, configure the
+  root logger to see the lines.
+- `LOGURU` also works when it is selected after the import of the package.
 
 ## Error handling
 
