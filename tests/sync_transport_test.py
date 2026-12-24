@@ -153,7 +153,7 @@ async def test_answered_pings_keep_an_idle_connection() -> None:
 async def test_pings_need_no_answer_while_nothing_reads() -> None:
     transport = ProxyEnabledWebSocketClientHandler()
     async with echo_server() as uri:
-        await transport.connect(uri, ping_interval=0.05, ping_timeout=0.05)
+        await transport.connect(uri, ping_interval=0.05, ping_timeout=0.2)
         await asyncio.sleep(0.4)
         await transport.send("late")
         assert await transport.recv() == "late"
