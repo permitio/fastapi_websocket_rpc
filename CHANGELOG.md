@@ -3,9 +3,15 @@
 The [PyPI history][pypi] lists published distributions. See [GitHub releases][releases]
 for earlier notes and source archives.
 
-## 1.0.0 (not released yet)
+## 1.0.0
 
 Read [MIGRATION.md](MIGRATION.md) before you update. Peers that run 0.1.x keep working.
+
+Thanks for the reports behind this version: @mjmdavis ([#22](https://github.com/permitio/fastapi_websocket_rpc/issues/22)),
+@jhk-mjolner ([#30](https://github.com/permitio/fastapi_websocket_rpc/issues/30)), @keysmashes ([#46](https://github.com/permitio/fastapi_websocket_rpc/issues/46)) and
+@eclectocrat ([#56](https://github.com/permitio/fastapi_websocket_rpc/issues/56), [#57](https://github.com/permitio/fastapi_websocket_rpc/issues/57), [#58](https://github.com/permitio/fastapi_websocket_rpc/issues/58)).
+Thanks for the pull requests: @guyzyl ([#27](https://github.com/permitio/fastapi_websocket_rpc/pull/27)), @roekatz ([#45](https://github.com/permitio/fastapi_websocket_rpc/pull/45))
+and @Stephen-Psaradellis ([#60](https://github.com/permitio/fastapi_websocket_rpc/pull/60)).
 
 - Requires Python 3.11 or later, Pydantic 2.12 (2.14 on Python 3.15), FastAPI 0.135,
   Starlette 1.3.1, Tenacity 9 and websockets 17.4.
