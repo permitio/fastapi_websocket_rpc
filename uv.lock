@@ -409,7 +409,7 @@ wheels = [
 
 [[package]]
 name = "fastapi-websocket-rpc"
-version = "0.1.28"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },

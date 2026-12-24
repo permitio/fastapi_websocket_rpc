@@ -1,7 +1,6 @@
-# Moving from 0.1.29 to the source on master
+# Moving from 0.1.29 to 1.0.0
 
-These changes apply to the current checkout. Check the [published versions](CHANGELOG.md)
-before updating an application that installs from PyPI.
+Clients and servers of 0.1.x and 1.0.0 work together, so you can update them one at a time.
 
 ## Python and models
 

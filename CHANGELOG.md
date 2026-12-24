@@ -3,6 +3,23 @@
 The [PyPI history][pypi] lists published distributions. See [GitHub releases][releases]
 for earlier notes and source archives.
 
+## 1.0.0 (not released yet)
+
+Read [MIGRATION.md](MIGRATION.md) before you update. Peers that run 0.1.x keep working.
+
+- Requires Python 3.11 or later and Pydantic 2.
+- A method can call its caller back and wait for the reply. Requests run one at a time, in
+  order, and a burst of them keeps the connection open.
+- `RpcRefusedError` closes a connection with a code and a reason that the peer sees.
+  Channels and transports have `close(code, reason)`, `close_code` and `close_reason`.
+- A message that is no RPC message closes the connection with code 1008.
+- Messages leave in the order their sends started.
+- Cancelling or closing a client ends its connection attempts at once.
+- `ConnectionManager.disconnect` can be called twice for the same socket.
+- Clients and endpoints accept `on_error` callbacks. `WebsocketRPCEndpoint` has public
+  `register_connect_handler`, `register_disconnect_handler` and `register_error_handler`.
+- The package ships type information.
+
 ## [0.1.29][v29] (2025-05-14)
 
 - Raised the minimum FastAPI version to `0.109.1` and allowed Tenacity 9.
