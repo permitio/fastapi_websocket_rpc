@@ -7,8 +7,8 @@ for earlier notes and source archives.
 
 Read [MIGRATION.md](MIGRATION.md) before you update. Peers that run 0.1.x keep working.
 
-- Requires Python 3.11 or later, Pydantic 2.12, FastAPI 0.135, Starlette 1.3.1,
-  Tenacity 9 and websockets 17.4.
+- Requires Python 3.11 or later, Pydantic 2.12 (2.14 on Python 3.15), FastAPI 0.135,
+  Starlette 1.3.1, Tenacity 9 and websockets 17.4.
 - A method without a return annotation sends its value instead of `str(value)` when both
   sides run 1.0. A peer that runs 0.1.x still gets the text.
 - A method can call its caller back and wait for the reply. Requests run one at a time, in
