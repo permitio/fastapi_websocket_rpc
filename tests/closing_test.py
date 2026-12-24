@@ -186,6 +186,51 @@ async def test_broken_error_callback_keeps_the_original_refusal(
     assert PRIVATE not in caplog.text
 
 
+async def test_warning_names_only_the_method_that_ended_the_connection(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    failed = asyncio.Event()
+
+    class MalformedAfterFailure(Socket):
+        def __init__(self) -> None:
+            super().__init__()
+            self.messages: list[object] = [{"request": {"method": "fail"}}, "malformed"]
+
+        @override
+        async def recv(self) -> object | None:
+            if len(self.messages) == 1:
+                await failed.wait()
+            return self.messages.pop(0)
+
+    async def on_error(_channel: RpcChannel, error: Exception) -> None:
+        if isinstance(error, RuntimeError):
+            failed.set()
+            await asyncio.Event().wait()
+
+    channel = RpcChannel(Methods(), MalformedAfterFailure())
+    channel.register_error_handler([on_error])
+    with pytest.raises(RpcRefusedError, match="not an RPC message"):
+        await asyncio.wait_for(channel.serve(), 3)
+    assert _warnings(caplog) == ["RPC connection refused (1008): 'a message is not an RPC message'"]
+
+
+async def test_warning_names_the_method_that_an_error_callback_refused(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def on_error(_channel: RpcChannel, error: Exception) -> None:
+        raise RpcRefusedError("invalid argument") from error
+
+    channel = RpcChannel(Methods(), Socket())
+    channel.register_error_handler([on_error])
+    with pytest.raises(RpcRefusedError, match="invalid argument"):
+        await channel.on_message(
+            {"request": {"method": "validate_an_argument", "arguments": {"pid": "x"}}}
+        )
+    assert _warnings(caplog)[-1] == (
+        "RPC connection refused (1008) in method 'validate_an_argument': 'invalid argument'"
+    )
+
+
 async def test_refusal_in_a_task_group_is_a_refusal() -> None:
     errors: list[Exception] = []
 

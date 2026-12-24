@@ -531,20 +531,24 @@ class RpcChannel:
 
     async def _dispatch(self, message: RpcRequest) -> None:
         try:
-            await _run_application_code(self.on_request, message)
-        except ValidationError as error:
-            # Released peers keep the connection here. Closing it would make them reconnect
-            # and repeat the call.
-            if message.method not in self._methods_without_reply:
-                self._methods_without_reply.add(message.method)
-                get_logger("RPC_CHANNEL").warning(
-                    f"RPC method {message.method!r} sent no reply (ValidationError)"
-                )
-            await self._notify_error(error)
-        except Exception as error:
-            self._failed_method = message.method[:MAX_LOGGED_METHOD_NAME]
-            if not (isinstance(error, RpcChannelClosedException) and self._is_over()):
+            try:
+                await _run_application_code(self.on_request, message)
+            except ValidationError as error:
+                # Released peers keep the connection here. Closing it would make them reconnect
+                # and repeat the call.
+                if message.method not in self._methods_without_reply:
+                    self._methods_without_reply.add(message.method)
+                    get_logger("RPC_CHANNEL").warning(
+                        f"RPC method {message.method!r} sent no reply (ValidationError)"
+                    )
                 await self._notify_error(error)
+            except Exception as error:
+                if not (isinstance(error, RpcChannelClosedException) and self._is_over()):
+                    await self._notify_error(error)
+                raise
+        except Exception:
+            # Not earlier: the reader can end the connection while the error callbacks run.
+            self._failed_method = message.method[:MAX_LOGGED_METHOD_NAME]
             raise
 
     async def _notify_error(self, error: Exception) -> None:
