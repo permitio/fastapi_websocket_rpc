@@ -103,7 +103,9 @@ each client that connects or leaves. Use the `on_connect` and `on_disconnect` ca
 - The `NO_LOGS` and `UVICORN` modes no longer disable the other loggers of the process.
 - `UVICORN` writes through the handlers of Uvicorn. In a process without Uvicorn, configure the
   root logger to see the lines.
-- `LOGURU` also works when it is selected after the import of the package.
+- `LOGURU` also works when it is selected after the import of the package. It needs the
+  `loguru` extra. Without it, `set_mode` raises a `RuntimeError`, and so does the import of the
+  package if `WS_RPC_LOGGING` selects it.
 
 ## Error handling
 
