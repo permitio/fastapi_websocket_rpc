@@ -48,8 +48,21 @@ const release = workflow('release');
 
 test('Dependabot can update workflow tools and keeps Node types on the CI major', () => {
   const { updates } = parse(readFileSync('.github/dependabot.yml', 'utf8')) as {
-    updates: { 'package-ecosystem': string; directory: string; ignore?: unknown[] }[];
+    updates: {
+      'package-ecosystem': string;
+      directory?: string;
+      directories?: string[];
+      ignore?: unknown[];
+    }[];
   };
+  for (const update of updates) {
+    if (update['package-ecosystem'] === 'github-actions') continue;
+    const directories = update.directories ?? [update.directory];
+    for (const directory of directories) {
+      assert.ok(directory);
+      assert.doesNotMatch(directory, /(?:^|\/)\.github(?:\/|$)/u);
+    }
+  }
   const npm = updates.find((entry) => entry['package-ecosystem'] === 'npm');
   assert.equal(npm?.directory, '/');
   assert.deepEqual(npm.ignore, [
@@ -61,6 +74,7 @@ test('Dependabot can update workflow tools and keeps Node types on the CI major'
     devDependencies: { '@types/node': string };
   };
   assert.equal(manifest.private, true);
+  assert.equal(manifest.engines.node.split('.')[0], '26');
   const types = manifest.devDependencies['@types/node'];
   assert.equal(types.split('.')[0], manifest.engines.node.split('.')[0]);
 });
@@ -301,6 +315,13 @@ test('Trivy distinguishes findings and incomplete scans from clean runs', (conte
       Packages: [{ Name: 'fastapi' }],
     })),
   ];
+  const post = workflow('security').jobs.notify.steps.find((step) => step.with?.['config']);
+  const { parts } = JSON.parse(String(post?.with?.['config'])) as { parts: { targets?: object }[] };
+  assert.deepEqual(
+    parts.find(({ targets }) => targets)?.targets,
+    Object.fromEntries(trees.map(({ Target, Type }) => [Target, Type])),
+    'the Slack message expects other trees than the scan',
+  );
   const run = (results: unknown[], status = '0') => {
     writeFileSync(report, JSON.stringify({ SchemaVersion: 2, Results: results }));
     return spawnSync('bash', ['.github/scripts/trivy.sh', report], {

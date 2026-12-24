@@ -61,8 +61,13 @@ change to supported Python or dependency versions. To audit the locked Python pa
 run `bash .github/scripts/audit.sh .venv/python-audit.json`. CI also checks both
 lockfiles and fresh installations at the lowest direct and highest compatible versions.
 
-Run `node .github/scripts/slack-previews.ts` to render fixture messages locally. The
-previews use a fake transport. Keep generated JSON out of commits.
+The [`slack-notify`](https://github.com/permitio/actions/tree/main/slack-notify) action
+words and posts the Slack messages: the release outcome, the weekly security scan when it
+has something to report, and a failed CI run on `master`. To change a message, edit the
+`config` of its step. The action's README lists the keys. With `dry-run: true` on the step
+it posts nothing, sets the message as its output `payload`, and fails if the configuration
+is wrong. The logs of this repository are public, so never print the message of the
+security scan.
 
 Open a pull request against `master`. Include a regression test for a bug fix and
 mention any change in the RPC message format, callbacks, timeouts or public API.

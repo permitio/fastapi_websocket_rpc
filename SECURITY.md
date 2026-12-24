@@ -17,9 +17,9 @@ rotation. Identify the file, line and commit in the private report. Omit the sec
 Security fixes target `master` and the latest stable minor line of the
 [Python package][pypi]. Include affected older versions in your report.
 
-Maintainers follow up in the private report, verify the impact and test a fix. They
-coordinate disclosure with the reporter and publish an advisory when the fixed
-package is available. Keep the details private until the agreed disclosure date.
+We respond within 7 calendar days of receiving a report. For confirmed vulnerabilities,
+we publish a fix or a security advisory within 90 days of the report. We coordinate
+disclosure with the reporter. Keep the details private until the agreed disclosure date.
 
 ## Protect a deployment
 
