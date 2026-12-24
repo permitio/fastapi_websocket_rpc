@@ -721,8 +721,10 @@ class RpcChannel:
             async with asyncio.timeout(self._limit(timeout)):
                 await promise.wait()
             if promise.call_id not in self.responses:
+                # The transport knows the code before the channel is closed.
+                code = self.socket.close_code if self.close_code is None else self.close_code
                 raise RpcChannelClosedException(
-                    f"The channel closed before the RPC response (code {self.close_code})."
+                    f"The channel closed before the RPC response (code {code})."
                 )
             return self.responses[promise.call_id]
         finally:
