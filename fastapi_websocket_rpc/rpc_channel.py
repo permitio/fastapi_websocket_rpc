@@ -6,7 +6,8 @@ import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from inspect import Signature, getmembers, ismethod, signature
+from functools import partial
+from inspect import Signature, getmembers, isfunction, ismethod, signature
 from typing import TYPE_CHECKING, Any, NoReturn, get_type_hints
 
 from pydantic import TypeAdapter, ValidationError
@@ -139,6 +140,12 @@ class RpcCaller:
         if self._method_names is not None and name not in self._method_names:
             raise AttributeError(name)
         return RpcProxy(self._channel, name)
+
+
+def _without_partial(method: object) -> object:
+    while isinstance(method, partial):
+        method = method.func
+    return method
 
 
 def _return_annotation(method: Callable[..., object]) -> object:
@@ -314,7 +321,7 @@ class RpcChannel:
         if not isinstance(annotation, str):
             return annotation
         try:
-            return get_type_hints(method)["return"]
+            return get_type_hints(_without_partial(method))["return"]
         except NameError:
             # TYPE_CHECKING-only imports can leave unrelated argument annotations unresolved.
             return Any
@@ -662,7 +669,8 @@ class RpcChannel:
         if name.startswith("_") and name not in EXPOSED_BUILT_IN_METHODS:
             return
         method = getattr(self.methods, name, None)
-        if not callable(method):
+        function = _without_partial(method)
+        if method is None or not (isfunction(function) or ismethod(function)):
             raise UnknownMethodException("The requested RPC method is not available.")
         result = await method(**(message.arguments or {}))
         if result is NoResponse:

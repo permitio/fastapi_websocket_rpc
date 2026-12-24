@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import functools
+from typing import TYPE_CHECKING
 
 import pytest
 from pydantic import ValidationError
@@ -16,6 +18,9 @@ from fastapi_websocket_rpc.rpc_channel import (
 from fastapi_websocket_rpc.rpc_methods import NoResponse
 from fastapi_websocket_rpc.schemas import RpcMessage, RpcRequest, RpcResponse
 from fastapi_websocket_rpc.simplewebsocket import SimpleWebSocket
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 
 class Socket(SimpleWebSocket[RpcMessage, object]):
@@ -118,6 +123,92 @@ async def test_invalid_and_private_requests() -> None:
         RpcPromise(RpcRequest(method="echo"))
     with pytest.raises(RuntimeError, match="sync_channel_id"):
         await channel.get_other_channel_id()
+
+
+def _logged(function: Callable[..., Awaitable[int]]) -> Callable[..., Awaitable[int]]:
+    @functools.wraps(function)
+    async def wrapper(*args: object, **kwargs: object) -> int:
+        return await function(*args, **kwargs)
+
+    return wrapper
+
+
+async def _add(first: int, second: int) -> int:
+    return first + second
+
+
+class _Adder:
+    calls = 0
+
+    def __init__(self, **_arguments: object) -> None:
+        type(self).calls += 1
+
+    async def __call__(self, second: int) -> int:
+        type(self).calls += 1
+        return second
+
+
+class _Calculator(RpcMethodsBase):
+    adder_class = _Adder
+
+    def __init__(self) -> None:
+        self.assigned = functools.partial(_add, 1)
+        self.nested_partial = functools.partial(functools.partial(self.method), second=2)
+        self.function = _double
+        self.adder = _Adder()
+        self.partial_adder = functools.partial(self.adder)
+        self.partial_class = functools.partial(_Adder)
+
+    async def method(self, second: int) -> int:
+        return second + 1
+
+    @_logged
+    async def decorated(self, second: int) -> int:
+        return second + 1
+
+    @staticmethod
+    async def static(second: int) -> int:
+        return second + 1
+
+    @classmethod
+    async def of_class(cls, second: int) -> int:
+        return second + 1
+
+    bound_later = functools.partialmethod(method)
+
+
+async def _double(second: int) -> int:
+    return second + 1
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "method",
+        "decorated",
+        "static",
+        "of_class",
+        "bound_later",
+        "assigned",
+        "nested_partial",
+        "function",
+    ],
+)
+async def test_functions_and_methods_answer(name: str) -> None:
+    transport = Socket()
+    channel = RpcChannel(_Calculator(), transport)
+    await channel.on_message({"request": {"method": name, "arguments": {"second": 2}}})
+    assert [message.response.result for message in transport.sent if message.response] == [3]
+
+
+@pytest.mark.parametrize("name", ["adder", "adder_class", "partial_adder", "partial_class"])
+async def test_other_attributes_are_unknown_methods(name: str) -> None:
+    channel = RpcChannel(_Calculator(), Socket())
+    calls = _Adder.calls
+    with pytest.raises(UnknownMethodException):
+        await channel.on_message({"request": {"method": name, "arguments": {"second": 2}}})
+    assert _Adder.calls == calls
+    assert channel.close_code == 1008
 
 
 async def test_malformed_message_closes_the_channel() -> None:

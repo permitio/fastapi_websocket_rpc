@@ -130,6 +130,9 @@ unknown method is a refusal too. Any other error closes with 1011 and the reason
 one warning. It has the type of the error, the method and the line of your code, not the text
 or a traceback. Use an `on_error` callback to get the exception of a method.
 
+Only functions and methods of the methods object answer calls, also in a `functools.partial`.
+A class or another callable object there is an unknown method.
+
 As in 0.1.29, a pydantic `ValidationError` of a method leaves the connection open. This is
 also what a result that does not match its return annotation raises. The caller gets no
 reply, so set a timeout. Each method logs this once per connection.
