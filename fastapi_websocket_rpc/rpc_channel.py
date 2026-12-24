@@ -701,6 +701,9 @@ class RpcChannel:
             self.responses[response.call_id] = response
             self.requests[response.call_id].set()
 
+    def _limit(self, timeout: Timeout) -> float | None:
+        return self.default_response_timeout if isinstance(timeout, type) else timeout
+
     async def wait_for_response(
         self, promise: RpcPromise, timeout: Timeout = DEFAULT_TIMEOUT
     ) -> RpcResponse[Any]:
@@ -714,9 +717,8 @@ class RpcChannel:
             TimeoutError: The deadline expired.
             RpcChannelClosedException: The channel closed before the reply.
         """
-        limit = self.default_response_timeout if isinstance(timeout, type) else timeout
         try:
-            async with asyncio.timeout(limit):
+            async with asyncio.timeout(self._limit(timeout)):
                 await promise.wait()
             if promise.call_id not in self.responses:
                 raise RpcChannelClosedException(
@@ -756,10 +758,12 @@ class RpcChannel:
         Args:
             name: Method of the peer.
             args: Its keyword arguments.
-            timeout: Seconds to wait, None for no deadline, or the channel default.
+            timeout: Seconds to wait, None for no deadline, or the channel default. They
+                include the time until a peer that reads slowly takes the request.
 
         Raises:
             TimeoutError: The deadline expired. The peer may still run the method.
             RpcChannelClosedException: The channel closed before the reply.
         """
-        return await self.wait_for_response(await self.async_call(name, args), timeout=timeout)
+        async with asyncio.timeout(self._limit(timeout)):
+            return await self.wait_for_response(await self.async_call(name, args), timeout=None)

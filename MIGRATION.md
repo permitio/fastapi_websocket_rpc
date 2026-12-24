@@ -65,6 +65,8 @@ the limit. The `websocket-client` transport has no such limit.
 - A call that gets no reply in time raises `TimeoutError`. In 0.1.29 it raised
   `RpcChannelClosedException`, which now only means that the connection ended. Catch both
   where you handled a slow peer.
+- The timeout of a call includes sending it, so it also ends a call to a peer that stopped
+  reading. In 0.1.29 it started after the request was sent.
 - `client.call(name, args)` without `timeout` uses `default_response_timeout`, like
   `client.other` and `RpcChannel.call`. In 0.1.29 it waited without a limit. Pass
   `timeout=None` for a call that may take longer.

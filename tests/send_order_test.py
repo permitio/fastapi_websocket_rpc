@@ -75,6 +75,20 @@ async def test_close_ends_every_waiting_send(*, peer_left: bool) -> None:
     assert channel.requests == {}
 
 
+async def test_timeout_of_a_call_covers_a_send_that_waits() -> None:
+    socket = CongestedSocket()
+    channel = RpcChannel(RpcMethodsBase(), socket, default_response_timeout=0.05)
+    async with asyncio.timeout(3):
+        with pytest.raises(TimeoutError):
+            await channel.call("slow", timeout=0.05)
+        with pytest.raises(TimeoutError):
+            await channel.other.slow()
+        assert channel.requests == {}
+        socket.writable.set()
+        await channel.async_call("notify", call_id="next")
+    assert socket.sent_ids == ["next"]
+
+
 async def test_timeout_of_the_transport_is_passed_on() -> None:
     class SlowSocket(Socket):
         @override
