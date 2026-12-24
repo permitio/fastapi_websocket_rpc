@@ -35,6 +35,7 @@ from fastapi_websocket_rpc.rpc_channel import (
     RpcChannel,
     RpcChannelClosedException,
     Timeout,
+    _disconnecting,
     _is_cancelled,
 )
 from fastapi_websocket_rpc.rpc_methods import PING_RESPONSE, RpcMethodsBase
@@ -66,6 +67,13 @@ KEEP_ALIVE_TIMEOUT = 60
 
 # The reader task that runs the current method or callback.
 _reading: ContextVar[asyncio.Task[Any] | None] = ContextVar("_reading", default=None)
+
+
+def _runs_for_a_connection() -> bool:
+    """Return whether a method or a callback of any connection runs the current code."""
+    return any(
+        task is not None and not task.done() for task in (_reading.get(), _disconnecting.get())
+    )
 
 
 def _status_code(error: BaseException) -> int | None:
@@ -780,11 +788,13 @@ class WebSocketRpcClient:
             tasks = [
                 task
                 for task in (self._read_task, self._keep_alive_task)
-                # The reader waits for a method or callback that it runs, not the reverse.
-                if task is not None and task not in {asyncio.current_task(), _reading.get()}
+                if task is not None and task is not asyncio.current_task()
             ]
             self.cancel_tasks()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            # A reader waits for the methods and callbacks that it runs, not the reverse. That
+            # includes other clients: two that close each other would wait forever.
+            if not _runs_for_a_connection():
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     def cancel_tasks(self) -> None:
         """Stop keep-alive and reader tasks."""

@@ -2,12 +2,24 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from typing import TYPE_CHECKING
 
 import pytest
 from typing_extensions import override
 
-from fastapi_websocket_rpc import NoResponse, RpcChannel, RpcMethodsBase, RpcRefusedError
+from fastapi_websocket_rpc import (
+    NoResponse,
+    RpcChannel,
+    RpcMethodsBase,
+    RpcRefusedError,
+    WebSocketRpcClient,
+    WebSocketsClientHandler,
+)
 from tests.channel_test import Socket
+from tests.client_lifecycle_test import answer_ping, rpc_peer
+
+if TYPE_CHECKING:
+    from websockets.asyncio.server import ServerConnection
 
 
 class LeavingPeer(Socket):
@@ -105,3 +117,61 @@ async def test_call_after_a_malformed_message_keeps_its_refusal() -> None:
         await asyncio.wait_for(serving, 1)
     assert errors == ["ValidationError", "handled"]
     assert channel.close_code == 1008
+
+
+class SlowlyClosing(WebSocketsClientHandler):
+    @override
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        await asyncio.sleep(0.05)
+        await super().close(code, reason)
+
+
+@pytest.mark.parametrize("closed_by_method", ["own client", "other client"])
+@pytest.mark.parametrize("closed_by_callback", ["nothing", "both clients"])
+@pytest.mark.parametrize("closed_outside", [False, True])
+async def test_clients_that_close_each_other_end(
+    *, closed_by_method: str, closed_by_callback: str, closed_outside: bool
+) -> None:
+    clients: list[WebSocketRpcClient] = []
+    connected = asyncio.Event()
+    started = asyncio.Semaphore(0)
+
+    class Closing(RpcMethodsBase):
+        def __init__(self, target: int) -> None:
+            self.target = target
+
+        async def stop(self) -> None:
+            started.release()
+            await clients[self.target].close()
+
+    async def close_both(_channel: RpcChannel) -> None:
+        for client in clients:
+            await client.close()
+
+    async def answer(ws: ServerConnection) -> None:
+        await answer_ping(ws)
+        await connected.wait()
+        await ws.send('{"request":{"method":"stop"}}')
+        await ws.wait_closed()
+
+    async with rpc_peer(answer) as uri:
+        clients += [
+            WebSocketRpcClient(
+                uri,
+                Closing(target if closed_by_method == "own client" else 1 - target),
+                on_disconnect=[close_both] if closed_by_callback == "both clients" else [],
+                retry_config=False,
+                websocket_client_handler_cls=SlowlyClosing,
+            )
+            for target in range(2)
+        ]
+        before = asyncio.all_tasks()
+        for client in clients:
+            await client.__aenter__()
+        connected.set()
+        for _ in clients:
+            await started.acquire()
+        closes = [asyncio.create_task(client.close()) for client in clients if closed_outside]
+        tasks = {task for task in asyncio.all_tasks() - before if "fastapi_websocket" in repr(task)}
+        _, pending = await asyncio.wait([*tasks, *closes], timeout=2)
+        assert pending == set()
