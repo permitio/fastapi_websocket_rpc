@@ -141,7 +141,13 @@ route before calling `endpoint.main_loop(websocket)`. Validate arguments and aut
 each operation against the authenticated identity.
 See `websocket_server_example.py` in [examples][examples].
 
-Treat public methods on both peers as remotely callable. Keep helpers separate.
+Treat public methods on both peers as remotely callable. That includes inherited and
+synchronous methods, and callables in public attributes. Keep helpers separate, or start
+their names with an underscore.
+
+Set the message size limit of the ASGI server, such as `--ws-max-size` of Uvicorn, to what
+your methods need. A decoded message takes several times its length in memory.
+
 Reserve `RpcUtilityMethods` for trusted diagnostics because it can expose process
 arguments and the working directory.
 
