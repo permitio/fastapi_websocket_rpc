@@ -460,13 +460,17 @@ class WebSocketRpcClient:
         if lost and (channel.close_code is None or channel.close_code in NORMAL_CLOSE_CODES):
             _warn_connection_failure(error)
 
+    async def _drop_socket(self) -> None:
+        """Send a close frame without waiting for the answer of the peer."""
+        if self.ws is not None:
+            with suppress(TimeoutError):
+                async with asyncio.timeout(0):
+                    await self.ws.close()
+
     async def _abort(self) -> None:
-        """Close without waiting for the answer of the peer."""
+        """Close because of a cancellation, so without waiting for the peer."""
         try:
-            if self.ws is not None:
-                with suppress(TimeoutError):
-                    async with asyncio.timeout(0):
-                        await self.ws.close()
+            await self._drop_socket()
         finally:
             await self.close()
 
@@ -490,8 +494,13 @@ class WebSocketRpcClient:
         finally:
             self._connecting = None
 
-    async def __aexit__(self, *args: object) -> None:
-        await self.close()
+    async def __aexit__(
+        self, _type: object, error: BaseException | None, _traceback: object
+    ) -> None:
+        if isinstance(error, asyncio.CancelledError):
+            await self._abort()
+        else:
+            await self.close()
 
     async def close(self) -> None:
         """Close the transport and stop background work on all exit paths.
@@ -533,8 +542,11 @@ class WebSocketRpcClient:
             await self.channel.serve()
         finally:
             self._cancel_keep_alive_task()
-            # A disconnect callback that closes the client joins this task: do not join it back.
-            if not (_is_cancelled() and self.channel.isClosed()):
+            if not _is_cancelled():
+                await self.channel.close()
+            elif not self.channel.isClosed():
+                # Otherwise a disconnect callback that closes the client may wait for this task.
+                await self._drop_socket()
                 await self.channel.close()
 
     async def _keep_alive(self) -> None:

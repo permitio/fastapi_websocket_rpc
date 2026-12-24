@@ -95,8 +95,9 @@ class UncheckedClient(WebSocketRpcClient):
 
 async def cancel(_client: WebSocketRpcClient, connecting: asyncio.Task[object]) -> None:
     connecting.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await connecting
+    done, _ = await asyncio.wait({connecting}, timeout=AT_ONCE / 2)
+    assert done
+    assert connecting.cancelled()
 
 
 async def close(client: WebSocketRpcClient, connecting: asyncio.Task[object]) -> None:
@@ -187,6 +188,40 @@ async def test_cancelled_close_releases_the_socket(handler: Handler) -> None:
         assert {task for task in asyncio.all_tasks() - before if "MutePeer" not in repr(task)} == (
             set()
         )
+
+
+@both_handlers
+@pytest.mark.parametrize("waiting", ["reader", "body"])
+async def test_cancelling_a_connected_client_ends_at_once(handler: Handler, waiting: str) -> None:
+    disconnected: list[RpcChannel] = []
+
+    async def on_disconnect(channel: RpcChannel) -> None:
+        await asyncio.sleep(0)
+        disconnected.append(channel)
+
+    async with mute_peer(handshake=True) as peer:
+        client = UncheckedClient(
+            peer.uri,
+            retry_config=False,
+            on_disconnect=[on_disconnect],
+            websocket_client_handler_cls=handler,
+        )
+        connected = asyncio.Event()
+
+        async def run() -> None:
+            async with client:
+                connected.set()
+                if waiting == "reader":
+                    await client.wait_on_reader()
+                await asyncio.sleep(60)
+
+        running = asyncio.create_task(run())
+        await connected.wait()
+        await asyncio.sleep(0.05)
+        async with asyncio.timeout(AT_ONCE):
+            await cancel(client, running)
+            await peer.closed.wait()
+        assert disconnected == [client.channel]
 
 
 @both_handlers
