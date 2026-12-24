@@ -47,6 +47,9 @@ connection logs one warning.
 - An `on_error` callback that fails is logged. It can raise `RpcRefusedError` to choose the
   close frame.
 - `RpcChannel.on_message` closes the channel after an error, then raises it.
+- A message that is no RPC message closes the connection with 1008, on both sides. The
+  `on_error` callbacks see the error once. They cannot call that peer any more. Earlier
+  versions logged each such message and kept the connection. Unknown fields stay valid.
 - A server method that calls a peer that left gets `RpcChannelClosedException`. The endpoint
   logs no warning for a peer that left and does not call the `on_error` callbacks.
 - A custom `SimpleWebSocket` raises `RpcChannelClosedException` from `send` when it is closed.

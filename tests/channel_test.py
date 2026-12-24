@@ -10,6 +10,7 @@ from fastapi_websocket_rpc import RpcChannel, RpcMethodsBase
 from fastapi_websocket_rpc.rpc_channel import (
     RpcChannelClosedException,
     RpcPromise,
+    RpcRefusedError,
     UnknownMethodException,
 )
 from fastapi_websocket_rpc.rpc_methods import NoResponse
@@ -109,12 +110,28 @@ async def test_invalid_and_private_requests() -> None:
     await channel.on_message({"request": {"method": "ignore", "arguments": None}})
     await channel.on_message({"request": {"method": "_set_channel_"}})
     assert transport.sent == []
-    await channel.on_message({"request": {"method": 123}})
-    assert isinstance(errors[0], ValidationError)
     with pytest.raises(UnknownMethodException):
         await channel.on_message({"request": {"method": "unknown"}})
-    assert isinstance(errors[1], UnknownMethodException)
+    assert isinstance(errors[0], UnknownMethodException)
+    assert (channel.isClosed(), channel.close_code) == (True, 1008)
     with pytest.raises(ValueError, match="requires a call ID"):
         RpcPromise(RpcRequest(method="echo"))
     with pytest.raises(RuntimeError, match="sync_channel_id"):
         await channel.get_other_channel_id()
+
+
+async def test_malformed_message_closes_the_channel() -> None:
+    errors: list[Exception] = []
+    channel = RpcChannel(RpcMethodsBase(), Socket())
+
+    async def capture_error(_channel: RpcChannel, error: Exception) -> None:
+        errors.append(error)
+
+    channel.register_error_handler([capture_error])
+    with pytest.raises(RpcRefusedError, match="not an RPC message"):
+        await channel.on_message({"request": {"method": 123}})
+    assert [type(error) for error in errors] == [ValidationError]
+    assert (channel.close_code, channel.close_reason) == (
+        1008,
+        "a message is not an RPC message",
+    )

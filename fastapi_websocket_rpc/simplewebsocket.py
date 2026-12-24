@@ -40,7 +40,11 @@ class SimpleWebSocket(ABC, Generic[Outgoing, Incoming]):
 
     @abstractmethod
     async def recv(self) -> Incoming | None:
-        """Receive one message or return None on disconnect."""
+        """Receive one message or return None on disconnect.
+
+        Raises:
+            ValueError: The peer sent something that is no message. The channel refuses it.
+        """
 
     @abstractmethod
     async def close(self, code: int = 1000, reason: str = "") -> None:
@@ -92,7 +96,15 @@ class JsonSerializingWebSocket(SimpleWebSocket["RpcMessage", object]):
     async def recv(self) -> object | None:
         """Decode the next frame, preserving transport disconnects."""
         msg = await self._websocket.recv()
-        return None if msg is None else self._deserialize(msg)
+        if msg is None:
+            return None
+        try:
+            decoded = self._deserialize(msg)
+        except RecursionError as error:
+            raise ValueError("The message is nested too deeply.") from error
+        if decoded is None:
+            raise ValueError("The message is null.")
+        return decoded
 
     @override
     async def close(self, code: int = 1000, reason: str = "") -> None:

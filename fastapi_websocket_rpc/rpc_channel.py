@@ -6,9 +6,9 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
 from inspect import Signature, getmembers, ismethod, signature
-from typing import TYPE_CHECKING, Any, get_type_hints
+from typing import TYPE_CHECKING, Any, NoReturn, get_type_hints
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 
 from fastapi_websocket_rpc.logger import get_logger
 from fastapi_websocket_rpc.rpc_methods import EXPOSED_BUILT_IN_METHODS, NoResponse
@@ -162,6 +162,7 @@ class RpcChannel:
         self._error_handlers: list[OnErrorCallback] = []
         self._closed = asyncio.Event()
         self._send_failed = False
+        self._stopped_reading = False
         self._disconnect_task: asyncio.Task[None] | None = None
         self.close_code: int | None = None
         self.close_reason: str | None = None
@@ -248,24 +249,11 @@ class RpcChannel:
         An error of a method or a connect callback closes the channel, then is raised here.
         """
         requests: asyncio.Queue[RpcRequest] = asyncio.Queue(maxsize=16)
-
-        async def dispatch_requests() -> None:
-            try:
-                if connect:
-                    await self.on_connect()
-                while True:
-                    await self._dispatch(await requests.get())
-            except RpcChannelClosedException:
-                # A peer that left is no error. The reader learns how the connection ended.
-                if not self._is_over():
-                    raise
-
         try:
             async with asyncio.TaskGroup() as tasks:
-                worker = tasks.create_task(dispatch_requests())
+                worker = tasks.create_task(self._run_requests(requests, connect=connect))
                 try:
-                    while (data := await self.receive()) is not None:
-                        await self._process_message(data, requests)
+                    await self._read(requests)
                 finally:
                     worker.cancel()
         except ExceptionGroup as group:
@@ -274,6 +262,24 @@ class RpcChannel:
             return
         await self._close_after(error)
         raise error
+
+    async def _read(self, requests: asyncio.Queue[RpcRequest]) -> None:
+        while (message := await self._receive_message()) is not None:
+            if message.response is not None:
+                await self.on_response(message.response)
+            if message.request is not None:
+                requests.put_nowait(message.request)
+
+    async def _run_requests(self, requests: asyncio.Queue[RpcRequest], *, connect: bool) -> None:
+        try:
+            if connect:
+                await self.on_connect()
+            while True:
+                await self._dispatch(await requests.get())
+        except RpcChannelClosedException:
+            # A peer that left is no error. The reader learns how the connection ended.
+            if not self._is_over():
+                raise
 
     def _is_over(self) -> bool:
         return self.isClosed() or self._send_failed or self.socket.close_code is not None
@@ -297,27 +303,30 @@ class RpcChannel:
         An error is passed to the error callbacks, closes the channel and is raised.
         """
         try:
-            await self._process_message(data, None)
+            try:
+                message = RpcMessage.model_validate(data)
+            except ValueError as error:
+                await self._refuse_malformed(error)
+            if message.response is not None:
+                await self.on_response(message.response)
+            if message.request is not None:
+                await self._dispatch(message.request)
         except Exception as error:
             await self._close_after(error)
             raise
 
-    async def _process_message(
-        self, data: object, requests: asyncio.Queue[RpcRequest] | None
-    ) -> None:
+    async def _receive_message(self) -> RpcMessage | None:
         try:
-            message = RpcMessage.model_validate(data)
-        except ValidationError as error:
-            get_logger("RPC_CHANNEL").warning("RPC validation failed")
-            await self.on_error(error)
-            return
-        if message.response is not None:
-            await self.on_response(message.response)
-        if message.request is not None:
-            if requests is None:
-                await self._dispatch(message.request)
-            else:
-                requests.put_nowait(message.request)
+            data = await self.receive()
+            return None if data is None else RpcMessage.model_validate(data)
+        except ValueError as error:
+            await self._refuse_malformed(error)
+
+    async def _refuse_malformed(self, error: ValueError) -> NoReturn:
+        # No reply can arrive any more, so a callback must not wait for one.
+        self._stopped_reading = True
+        await self._notify_error(error)
+        raise RpcRefusedError("a message is not an RPC message") from error
 
     async def _dispatch(self, message: RpcRequest) -> None:
         try:
@@ -473,7 +482,7 @@ class RpcChannel:
         self, name: str, args: dict[str, object] | None = None, call_id: str | None = None
     ) -> RpcPromise:
         """Send a request, registering its promise before the peer can respond."""
-        if self.isClosed():
+        if self.isClosed() or self._stopped_reading:
             raise RpcChannelClosedException("Cannot send on a closed channel.")
         call_id = call_id or gen_uid()
         if call_id in self.requests:

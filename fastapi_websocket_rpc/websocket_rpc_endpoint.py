@@ -75,8 +75,11 @@ class WebSocketSimplifier(SimpleWebSocket["Frame", "Frame"]):
         """Read a frame until the client disconnects."""
         try:
             if self.frame_type == WebSocketFrameType.Binary:
-                return await self.websocket.receive_bytes()
-            return await self.websocket.receive_text()
+                frame = await self.websocket.receive_bytes()
+            else:
+                frame = await self.websocket.receive_text()
+        except KeyError:
+            frame = None
         except WebSocketDisconnect as disconnect:
             if self._close_code is None:
                 self._close_code, self._close_reason = disconnect.code, disconnect.reason
@@ -91,6 +94,9 @@ class WebSocketSimplifier(SimpleWebSocket["Frame", "Frame"]):
         except RuntimeError:
             # The application closed the socket itself.
             return None
+        if frame is None:
+            raise ValueError(f"The peer sent a frame that is not {self.frame_type.value}.")
+        return frame
 
     @override
     async def close(self, code: int = 1000, reason: str = "") -> None:
