@@ -21,6 +21,11 @@ Pass client options after `on_connect` by keyword, including `on_disconnect`,
 `WebsocketRPCEndpoint`, name the options after `frame_type`, including
 `serializing_socket_cls` and `rpc_channel_get_remote_id`.
 
+Both client transports set `close_code` and `close_reason`. A lost connection has code 1006.
+The client logs one warning when a connection is lost or closed with an error code. It gives
+the code and the reason. For a message over `max_size` the code is 1009 and the warning gives
+the limit. The `websocket-client` transport has no such limit.
+
 ## Error handling
 
 The client and endpoint accept `on_error=[callback]`. Use an async callback that takes

@@ -1,16 +1,21 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
+from socket import SHUT_RDWR
+from threading import Event
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 from tenacity import AsyncRetrying, retry_if_exception, wait_random_exponential
 from typing_extensions import override
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
+from websockets.frames import Close, CloseCode
 
 from fastapi_websocket_rpc.logger import get_logger
 from fastapi_websocket_rpc.rpc_channel import (
     DEFAULT_TIMEOUT,
+    MAX_CLOSE_REASON_BYTES,
     OnConnectCallback,
     OnDisconnectCallback,
     OnErrorCallback,
@@ -29,6 +34,9 @@ if TYPE_CHECKING:
     from fastapi_websocket_rpc.schemas import RpcMessage, RpcResponse
     from fastapi_websocket_rpc.simplewebsocket import Frame, Transport
 
+CLOSE_TIMEOUT = 3
+NORMAL_CLOSE_CODES = {CloseCode.NORMAL_CLOSURE, CloseCode.GOING_AWAY, CloseCode.NO_STATUS_RCVD}
+
 
 def _status_code(error: BaseException) -> int | None:
     status = getattr(getattr(error, "response", error), "status_code", None)
@@ -45,6 +53,25 @@ def _warn_connection_failure(error: Exception) -> None:
     get_logger("RPC_CLIENT").warning(f"RPC connection failed ({reason})")
 
 
+def _warn_connection_closed(close: Close) -> None:
+    if close.code in NORMAL_CLOSE_CODES:
+        return
+    if close.code == CloseCode.ABNORMAL_CLOSURE:
+        summary = "RPC connection lost (1006)"
+    else:
+        # The peer chooses the reason: keep it on one short line.
+        reason = "".join(char for char in close.reason if char.isprintable())
+        summary = f"RPC connection closed ({int(close.code)}): {reason[:MAX_CLOSE_REASON_BYTES]}"
+    get_logger("RPC_CLIENT").warning(summary)
+
+
+def _first_close(closed: ConnectionClosed) -> Close:
+    """Return the close frame that ended the connection, from either side."""
+    if closed.sent is not None and closed.rcvd_then_sent is not True:
+        return closed.sent
+    return closed.rcvd or Close(CloseCode.ABNORMAL_CLOSURE, "")
+
+
 class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
     """Run the optional synchronous websocket-client transport off the event loop."""
 
@@ -57,12 +84,29 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
             ) from error
         self._client = websocket
         self._websocket: websocket.WebSocket | None = None
+        self._close: Close | None = None
+        self._closing = False
+        self._ended = Event()
+        self._idle = Event()
+        self._idle.set()
 
     @property
     def _connection(self) -> websocket.WebSocket:
         if self._websocket is None:
             raise RuntimeError("Call connect() before using this WebSocket.")
         return self._websocket
+
+    @property
+    @override
+    def close_code(self) -> int | None:
+        """Status code of the first close frame, 1006 if the connection was lost."""
+        return None if self._close is None else self._close.code
+
+    @property
+    @override
+    def close_reason(self) -> str | None:
+        """Reason of the first close frame."""
+        return None if self._close is None else self._close.reason
 
     @override
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
@@ -85,18 +129,78 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
 
     @override
     async def recv(self) -> Frame | None:
-        """Read one frame or return None on peer closure."""
-        try:
-            frame = await asyncio.to_thread(self._connection.recv)
-        except self._client.WebSocketConnectionClosedException:
+        """Read one frame or return None once the connection is closed."""
+        connection = self._connection
+        if self._ended.is_set():
             return None
-        return frame or None
+        frame = await asyncio.to_thread(self._read, connection)
+        if frame is None and self._close is not None and not self._closing:
+            _warn_connection_closed(self._close)
+        return frame
+
+    def _read(self, connection: websocket.WebSocket) -> Frame | None:
+        """Block until the next frame. Release the socket when there is none."""
+        self._idle.clear()
+        try:
+            with connection.readlock:
+                opcode, received = connection.recv_data()
+            data = bytes(received)
+            if opcode == self._client.ABNF.OPCODE_TEXT:
+                return data.decode()
+            if opcode == self._client.ABNF.OPCODE_BINARY:
+                return data
+            self._end(connection, Close.parse(data))
+        except self._client.WebSocketTimeoutException:
+            raise
+        except (self._client.WebSocketPayloadException, UnicodeDecodeError):
+            self._fail(connection, Close(CloseCode.INVALID_DATA, "invalid UTF-8"))
+        except self._client.WebSocketProtocolException:
+            self._fail(connection, Close(CloseCode.PROTOCOL_ERROR, "protocol error"))
+        except (self._client.WebSocketException, OSError):
+            self._end(connection, Close(CloseCode.ABNORMAL_CLOSURE, ""))
+        finally:
+            self._idle.set()
+        return None
+
+    def _fail(self, connection: websocket.WebSocket, close: Close) -> None:
+        with suppress(self._client.WebSocketException, OSError):
+            connection.send_close(close.code, close.reason)
+        self._end(connection, close)
+
+    def _end(self, connection: websocket.WebSocket, close: Close) -> None:
+        if self._close is None:
+            self._close = close
+        connection.shutdown()
+        self._ended.set()
 
     @override
     async def close(self, code: int = 1000, reason: str = "") -> None:
-        """Close the optional synchronous client off the event loop."""
-        if self._websocket is not None:
-            await asyncio.to_thread(self._websocket.close, code, reason.encode())
+        """Close the connection. A peer that does not answer is dropped after 3 seconds."""
+        connection = self._websocket
+        if connection is None or self._close is not None:
+            return
+        self._closing = True
+        self._close = Close(code, reason)
+        try:
+            with suppress(TimeoutError):
+                async with asyncio.timeout(CLOSE_TIMEOUT):
+                    await asyncio.to_thread(self._finish, connection, self._close)
+        finally:
+            # Closing the descriptor does not wake a thread that reads from it.
+            if (sock := connection.sock) is not None:
+                with suppress(OSError):
+                    sock.shutdown(SHUT_RDWR)
+            if self._idle.is_set():
+                connection.shutdown()
+
+    def _finish(self, connection: websocket.WebSocket, close: Close) -> None:
+        """Send the close frame, then read until the peer answers it."""
+        with suppress(self._client.WebSocketException, OSError):
+            connection.send_close(close.code, close.reason)
+        with suppress(self._client.WebSocketTimeoutException):
+            while not self._ended.is_set():
+                self._idle.wait()
+                self._read(connection)
 
 
 class WebSocketsClientHandler(SimpleWebSocket["Frame", "Frame"]):
@@ -104,12 +208,31 @@ class WebSocketsClientHandler(SimpleWebSocket["Frame", "Frame"]):
 
     def __init__(self) -> None:
         self._websocket: ClientConnection | None = None
+        self._close_known = False
 
     @property
     def _connection(self) -> ClientConnection:
         if self._websocket is None:
             raise RuntimeError("Call connect() before using this WebSocket.")
         return self._websocket
+
+    @property
+    def _closed(self) -> ConnectionClosed | None:
+        if self._websocket is None or self._websocket.close_code is None:
+            return None
+        return self._websocket.protocol.close_exc
+
+    @property
+    @override
+    def close_code(self) -> int | None:
+        """Status code of the first close frame, 1006 if the connection was lost."""
+        return None if (closed := self._closed) is None else _first_close(closed).code
+
+    @property
+    @override
+    def close_reason(self) -> str | None:
+        """Reason of the first close frame."""
+        return None if (closed := self._closed) is None else _first_close(closed).reason
 
     @override
     async def connect(self, uri: str, **connect_kwargs: Any) -> None:
@@ -127,16 +250,26 @@ class WebSocketsClientHandler(SimpleWebSocket["Frame", "Frame"]):
 
     @override
     async def recv(self) -> Frame | None:
-        """Read one frame or return None on peer closure."""
+        """Read one frame or return None once the connection is closed."""
+        connection = self._connection
         try:
-            return await self._connection.recv()
-        except ConnectionClosed:
+            return await connection.recv()
+        except ConnectionClosed as closed:
+            if not self._close_known:
+                self._close_known = True
+                close = _first_close(closed)
+                if close is closed.sent and close.code == CloseCode.MESSAGE_TOO_BIG:
+                    protocol = connection.protocol
+                    limit = protocol.max_message_size or protocol.max_fragment_size
+                    close = Close(close.code, f"a message is over max_size, {limit} bytes")
+                _warn_connection_closed(close)
             return None
 
     @override
     async def close(self, code: int = 1000, reason: str = "") -> None:
         """Close the connection if it was opened."""
         if self._websocket is not None:
+            self._close_known = True
             await self._websocket.close(code, reason)
 
 
