@@ -5,6 +5,7 @@ import { describe, it } from 'node:test';
 
 import { FALLBACK, workflowJobs } from '#ci/run-failed-step.ts';
 import { buildPreviews, MESSAGES } from '#ci/slack-previews.ts';
+import { RUNNER_ENV } from '#ci/slack-testing.ts';
 import { escapeMrkdwn, TRUNCATED, validatePayload } from '#ci/slack.ts';
 
 const previews = await buildPreviews();
@@ -21,6 +22,12 @@ describe('Slack previews', () => {
       assert.match(when, /\S/u);
       if (payload === null) return;
       assert.deepEqual(validatePayload(payload), payload);
+      const [first] = payload.blocks;
+      assert.ok(first && 'text' in first);
+      for (const title of [payload.text, first.text.text]) {
+        const [line] = title.split('\n');
+        assert.ok(line?.includes(RUNNER_ENV.GITHUB_REPOSITORY), title);
+      }
       const text = JSON.stringify(payload);
       assert.ok(!text.includes(TRUNCATED));
       assert.doesNotMatch(
