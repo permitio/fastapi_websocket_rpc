@@ -3,15 +3,20 @@
 from typing import TYPE_CHECKING, Any, TypedDict, assert_type
 
 from fastapi_websocket_rpc import (
+    JsonSerializingWebSocket,
+    NoResponse,
+    OnConnectCallback,
+    OnDisconnectCallback,
+    OnErrorCallback,
     RpcChannel,
     RpcMethodsBase,
     RpcRefusedError,
+    RpcResponse,
     WebSocketFrameType,
     WebSocketRpcClient,
     WebsocketRPCEndpoint,
 )
 from fastapi_websocket_rpc.rpc_channel import RpcPromise
-from fastapi_websocket_rpc.schemas import RpcResponse
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -36,6 +41,13 @@ class Calculator(RpcMethodsBase):
     async def refuse(self) -> None:
         raise RpcRefusedError("not allowed", code=1008)
 
+    async def log(self) -> type[NoResponse]:
+        return NoResponse
+
+
+class CompactSocket(JsonSerializingWebSocket):
+    """Change how messages are encoded."""
+
 
 async def on_connect(channel: RpcChannel) -> None:
     if "user" not in channel.context:
@@ -51,6 +63,11 @@ async def on_error(channel: RpcChannel, error: Exception) -> None:
     await channel.close(1011, type(error).__name__)
 
 
+connect_callbacks: list[OnConnectCallback] = [on_connect]
+disconnect_callbacks: list[OnDisconnectCallback] = [on_disconnect]
+error_callbacks: list[OnErrorCallback] = [on_error]
+
+
 def serve(app: "FastAPI") -> None:
     endpoint = WebsocketRPCEndpoint(
         Calculator(),
@@ -58,11 +75,12 @@ def serve(app: "FastAPI") -> None:
         on_disconnect=[on_disconnect],
         on_error=[on_error],
         frame_type=WebSocketFrameType.Binary,
+        serializing_socket_cls=CompactSocket,
     )
     endpoint.register_route(app, "/ws")
-    endpoint.register_connect_handler([on_connect])
-    endpoint.register_disconnect_handler([on_disconnect])
-    endpoint.register_error_handler([on_error])
+    endpoint.register_connect_handler(connect_callbacks)
+    endpoint.register_disconnect_handler(disconnect_callbacks)
+    endpoint.register_error_handler(error_callbacks)
 
     @app.websocket("/users/{user}")
     async def connect(websocket: "WebSocket", user: str) -> None:
