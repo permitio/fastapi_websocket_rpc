@@ -156,6 +156,9 @@ their names with an underscore. Classes and other callable objects do not answer
 Set the message size limit of the ASGI server, such as `--ws-max-size` of Uvicorn, to what
 your methods need. A decoded message takes several times its length in memory.
 
+Keep FastAPI, Starlette and Pydantic up to date in your application. This package also
+accepts older versions of them, and some of those have known vulnerabilities.
+
 Reserve `RpcUtilityMethods` for trusted diagnostics because it can expose process
 arguments and the working directory.
 
