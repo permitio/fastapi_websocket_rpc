@@ -6,7 +6,11 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from tenacity import retry_if_exception, stop_after_attempt, wait_none
+from websocket import WebSocketException
+from websockets.asyncio.server import serve
+from websockets.datastructures import Headers
 from websockets.exceptions import InvalidURI
+from websockets.http11 import Response
 
 from fastapi_websocket_rpc import (
     ProxyEnabledWebSocketClientHandler,
@@ -16,6 +20,9 @@ from fastapi_websocket_rpc import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from websockets.asyncio.server import ServerConnection
+    from websockets.http11 import Request
 
     Handler = type[WebSocketsClientHandler | ProxyEnabledWebSocketClientHandler]
 
@@ -92,3 +99,35 @@ async def test_any_tenacity_predicate_can_ask_for_another_attempt(
     with pytest.raises(ConnectionRefusedError):
         await client.__aenter__()
     assert len(caplog.records) == 3
+
+
+@pytest.mark.parametrize(
+    ("handler", "options"),
+    [
+        (WebSocketsClientHandler, {}),
+        (ProxyEnabledWebSocketClientHandler, {}),
+        (ProxyEnabledWebSocketClientHandler, {"redirect_limit": 1}),
+    ],
+)
+async def test_redirect_to_a_web_page_is_retried(handler: Handler, options: dict[str, Any]) -> None:
+    """A proxy may send everyone to a login or maintenance page for a while."""
+    redirected = 0
+
+    def redirect(_connection: ServerConnection, _request: Request) -> Response:
+        nonlocal redirected
+        redirected += 1
+        return Response(302, "Found", Headers(Location="https://127.0.0.1:1/login"))
+
+    async def never(_connection: ServerConnection) -> None:
+        raise AssertionError
+
+    async with serve(never, "127.0.0.1", 0, process_request=redirect) as server:
+        client = WebSocketRpcClient(
+            f"ws://127.0.0.1:{next(iter(server.sockets)).getsockname()[1]}/ws",
+            retry_config={"stop": stop_after_attempt(3), "wait": wait_none(), "reraise": True},
+            websocket_client_handler_cls=handler,
+            **options,
+        )
+        with pytest.raises((InvalidURI, WebSocketException)):
+            await client.__aenter__()
+    assert redirected == 3

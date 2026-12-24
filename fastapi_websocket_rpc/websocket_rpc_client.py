@@ -626,8 +626,11 @@ class WebSocketRpcClient:
         try:
             await ws.connect(self.uri, **self.connect_kwargs)
         except Exception as error:
-            # An unknown option is a TypeError.
-            self._misconfigured = isinstance(error, (InvalidURI, TypeError))
+            # An unknown option is a TypeError. An invalid URI can also be the target of a
+            # redirect, for example the page of a proxy during maintenance.
+            self._misconfigured = isinstance(error, TypeError) or (
+                isinstance(error, InvalidURI) and error.uri == self.uri
+            )
             _warn_connection_failure(error)
             raise
         self._misconfigured = False
