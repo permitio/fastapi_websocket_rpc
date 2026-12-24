@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -254,6 +255,23 @@ async def test_on_disconnect_runs_once_for_concurrent_closes(
     assert events == ["start", "end"]
     [warning] = _warnings(caplog)
     assert warning.startswith("An RPC disconnect callback failed (RuntimeError) at ")
+
+
+async def test_on_disconnect_runs_once_with_eager_tasks() -> None:
+    if sys.version_info < (3, 12):
+        pytest.skip("Python 3.12 added eager tasks.")
+    asyncio.get_running_loop().set_task_factory(asyncio.eager_task_factory)
+    events: list[str] = []
+
+    async def close_again(channel: RpcChannel) -> None:
+        events.append("start")
+        if len(events) < 5:
+            await channel.close()
+
+    channel = RpcChannel(RpcMethodsBase(), Socket())
+    channel.register_disconnect_handler([close_again])
+    await asyncio.wait_for(channel.close(), 3)
+    assert events == ["start"]
 
 
 @pytest.mark.parametrize("together", [True, False])

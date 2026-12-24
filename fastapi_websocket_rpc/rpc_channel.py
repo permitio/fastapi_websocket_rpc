@@ -598,6 +598,8 @@ class RpcChannel:
             await asyncio.shield(self._disconnect_task)
 
     async def _run_disconnect_handlers(self) -> None:
+        # An eager task starts before on_disconnect can save it. A callback may need it there.
+        await asyncio.sleep(0)
         _disconnecting.set(asyncio.current_task())
         if self._remote_id is not None:
             self._remote_id.cancel()
