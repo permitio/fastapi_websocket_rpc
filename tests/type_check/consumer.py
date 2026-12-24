@@ -1,6 +1,6 @@
 """Public type contract for serving and calling RPC methods in an application."""
 
-from typing import TYPE_CHECKING, Any, assert_type
+from typing import TYPE_CHECKING, Any, TypedDict, assert_type
 
 from fastapi_websocket_rpc import (
     RpcChannel,
@@ -14,7 +14,14 @@ from fastapi_websocket_rpc.rpc_channel import RpcPromise
 from fastapi_websocket_rpc.schemas import RpcResponse
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from fastapi import FastAPI, WebSocket
+
+
+class Operands(TypedDict):
+    a: int
+    b: int
 
 
 class Calculator(RpcMethodsBase):
@@ -80,3 +87,16 @@ async def call(uri: str) -> None:
         promise = await client.channel.async_call("add", {"a": 1, "b": 2})
         assert_type(promise, RpcPromise)
         assert_type(await client.channel.wait_for_response(promise, timeout=1), RpcResponse[Any])
+
+
+async def call_with_typed_arguments(
+    client: WebSocketRpcClient,
+    numbers: dict[str, int],
+    read_only: "Mapping[str, int]",
+    operands: Operands,
+) -> None:
+    await client.call("add", numbers)
+    await client.call("add", read_only)
+    await client.call("add", operands)
+    await client.channel.call("add", numbers)
+    await client.channel.async_call("add", numbers)

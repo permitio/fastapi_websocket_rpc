@@ -36,7 +36,7 @@ from fastapi_websocket_rpc.rpc_methods import PING_RESPONSE, RpcMethodsBase
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket, SimpleWebSocket
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable, Mapping
 
     import websocket
     from tenacity import RetryCallState
@@ -625,7 +625,10 @@ class WebSocketRpcClient:
                 raise
 
     async def call(
-        self, name: str, args: dict[str, object] | None = None, timeout: Timeout = DEFAULT_TIMEOUT
+        self,
+        name: str,
+        args: Mapping[str, object] | None = None,
+        timeout: Timeout = DEFAULT_TIMEOUT,
     ) -> RpcResponse[Any]:
         """Call a method and wait for its response using the configured timeout."""
         return await self.channel.call(name, args, timeout=timeout)

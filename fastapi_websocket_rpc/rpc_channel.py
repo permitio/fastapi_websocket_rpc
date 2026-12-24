@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from inspect import Signature, getmembers, ismethod, signature
@@ -672,7 +672,7 @@ class RpcChannel:
             self.clear_saved_call(promise.call_id)
 
     async def async_call(
-        self, name: str, args: dict[str, object] | None = None, call_id: str | None = None
+        self, name: str, args: Mapping[str, object] | None = None, call_id: str | None = None
     ) -> RpcPromise:
         """Send a request, registering its promise before the peer can respond."""
         if self.isClosed() or self._stopped_reading:
@@ -680,7 +680,7 @@ class RpcChannel:
         call_id = call_id or gen_uid()
         if call_id in self.requests:
             raise ValueError("An RPC request with this call ID is already pending.")
-        request = RpcRequest(method=name, arguments=args or {}, call_id=call_id)
+        request = RpcRequest(method=name, arguments=dict(args or {}), call_id=call_id)
         promise = self.requests[call_id] = RpcPromise(request)
         self._backlog.notify()
         try:
@@ -691,7 +691,10 @@ class RpcChannel:
         return promise
 
     async def call(
-        self, name: str, args: dict[str, object] | None = None, timeout: Timeout = DEFAULT_TIMEOUT
+        self,
+        name: str,
+        args: Mapping[str, object] | None = None,
+        timeout: Timeout = DEFAULT_TIMEOUT,
     ) -> RpcResponse[Any]:
         """Call a peer method and wait for the correlated response."""
         return await self.wait_for_response(await self.async_call(name, args), timeout=timeout)
