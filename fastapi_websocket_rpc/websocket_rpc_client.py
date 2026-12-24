@@ -54,6 +54,7 @@ if TYPE_CHECKING:
 # As in websockets.
 OPEN_TIMEOUT = 10
 CLOSE_TIMEOUT = 3
+SEND_CLOSE_TIMEOUT = 0.2
 NORMAL_CLOSE_CODES = {CloseCode.NORMAL_CLOSURE, CloseCode.GOING_AWAY, CloseCode.NO_STATUS_RCVD}
 
 
@@ -305,20 +306,30 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
             return
         self._close_known = True
         self._close = Close(code, reason)
+        sending = asyncio.create_task(self._in_thread(self._send_close, connection, self._close))
         try:
             with suppress(TimeoutError):
                 async with asyncio.timeout(CLOSE_TIMEOUT):
-                    await self._in_thread(self._finish, connection, self._close)
+                    await asyncio.shield(sending)
+                    # recv may have read the answer already.
+                    if not self._released:
+                        await self._in_thread(self._await_answer, connection)
         finally:
-            _wake_reader(connection)
-            if self._idle.is_set():
-                connection.shutdown()
-            self._release()
+            try:
+                # A cancelled close still sends its frame, unless the peer does not read.
+                await asyncio.wait({sending}, timeout=SEND_CLOSE_TIMEOUT)
+            finally:
+                _wake_reader(connection)
+                if self._idle.is_set():
+                    connection.shutdown()
+                self._release()
 
-    def _finish(self, connection: websocket.WebSocket, close: Close) -> None:
-        """Send the close frame, then read until the peer answers it."""
+    def _send_close(self, connection: websocket.WebSocket, close: Close) -> None:
         with suppress(self._client.WebSocketException, OSError):
             connection.send_close(close.code, close.reason)
+
+    def _await_answer(self, connection: websocket.WebSocket) -> None:
+        """Read until the peer answers the close frame."""
         while not self._ended.is_set():
             self._idle.wait()
             self._read(connection)

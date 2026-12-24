@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from tenacity import retry_if_exception, stop_after_attempt, wait_fixed, wait_none
 from typing_extensions import override
+from websocket import WebSocket
 from websockets.asyncio.server import serve
 from websockets.utils import accept_key
 
@@ -278,6 +280,40 @@ async def test_waiting_on_the_reader_ends_when_another_task_closes(handler: Hand
         await asyncio.sleep(0)
         await client.close()
         assert await asyncio.gather(*waiting, return_exceptions=True) == [None, None]
+
+
+async def test_cancelled_client_sends_its_close_frame_from_a_slow_thread() -> None:
+    ended = asyncio.get_running_loop().create_future()
+    connected = asyncio.Event()
+
+    class SlowWebSocket(WebSocket):
+        @override
+        def send_close(self, *args: Any, **kwargs: Any) -> None:
+            time.sleep(0.05)
+            super().send_close(*args, **kwargs)
+
+    async def answer(ws: ServerConnection) -> None:
+        await answer_ping(ws)
+        await ws.wait_closed()
+        ended.set_result(ws.close_code)
+
+    async def run(uri: str) -> None:
+        async with WebSocketRpcClient(
+            uri,
+            retry_config=False,
+            websocket_client_handler_cls=ProxyEnabledWebSocketClientHandler,
+            class_=SlowWebSocket,
+        ):
+            connected.set()
+            await asyncio.sleep(60)
+
+    async with rpc_peer(answer) as uri:
+        running = asyncio.create_task(run(uri))
+        await connected.wait()
+        running.cancel()
+        async with asyncio.timeout(AT_ONCE):
+            await asyncio.wait({running})
+            assert await ended == 1000
 
 
 @both_handlers
