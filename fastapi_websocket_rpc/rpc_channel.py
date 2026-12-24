@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from functools import partial
 from inspect import Signature, getmembers, isfunction, ismethod, signature
@@ -95,22 +95,50 @@ class UnknownMethodException(RpcRefusedError):
 
 
 class RpcPromise:
-    """Track completion of an outbound request."""
+    """Track completion of an outbound request.
 
-    def __init__(self, request: RpcRequest) -> None:
+    Args:
+        request: The request, which needs a call ID.
+        on_change: Learns whether something waits for the missing reply.
+    """
+
+    def __init__(
+        self,
+        request: RpcRequest,
+        on_change: Callable[[RpcPromise, bool], None] | None = None,
+    ) -> None:
         if request.call_id is None:
             raise ValueError("An outgoing RPC request requires a call ID.")
         self.request = request
         self.call_id: str = request.call_id
         self._event = asyncio.Event()
+        self._waiting = 0
+        self._on_change = on_change
 
     def set(self) -> None:
         """Signal that the channel has received a response."""
         self._event.set()
+        self._report()
 
     async def wait(self) -> bool:
         """Wait for a response or channel closure."""
-        return await self._event.wait()
+        with self.expected():
+            return await self._event.wait()
+
+    @contextmanager
+    def expected(self) -> Generator[None]:
+        """Let the channel read on during the block, although too many requests wait."""
+        self._waiting += 1
+        self._report()
+        try:
+            yield
+        finally:
+            self._waiting -= 1
+            self._report()
+
+    def _report(self) -> None:
+        if self._on_change is not None:
+            self._on_change(self, self._waiting > 0 and not self._event.is_set())
 
 
 class RpcProxy:
@@ -282,6 +310,7 @@ class RpcChannel:
         self._closed = asyncio.Event()
         self._socket_released = asyncio.Event()
         self._backlog = _Backlog()
+        self._awaited: set[RpcPromise] = set()
         self._methods_without_reply: set[str] = set()
         self._failed_method: str | None = None
         self._send_lock = asyncio.Lock()
@@ -459,7 +488,7 @@ class RpcChannel:
                     await self.on_response(message.response)
                 if message.request is not None:
                     await self._enqueue(message.request)
-                while self._backlog.is_full() and not self._expects_reply() and not self._is_over():
+                while self._backlog.is_full() and not self._awaited and not self._is_over():
                     await self._backlog.wait_for_change()
         finally:
             # A cancelled method may wait for a call of its own before it ends.
@@ -472,9 +501,12 @@ class RpcChannel:
             await self._stop_reading(refusal)
             raise
 
-    def _expects_reply(self) -> bool:
-        # A reply that nobody collected yet stays saved, together with its request.
-        return len(self.requests) > len(self.responses)
+    def _expect_reply(self, promise: RpcPromise, expected: bool) -> None:
+        if expected:
+            self._awaited.add(promise)
+            self._backlog.notify()
+        else:
+            self._awaited.discard(promise)
 
     async def _run_requests(self, *, connect: bool) -> None:
         try:
@@ -754,10 +786,11 @@ class RpcChannel:
         if call_id in self.requests:
             raise ValueError("An RPC request with this call ID is already pending.")
         request = RpcRequest(method=name, arguments=dict(args or {}), call_id=call_id)
-        promise = self.requests[call_id] = RpcPromise(request)
-        self._backlog.notify()
+        promise = self.requests[call_id] = RpcPromise(request, self._expect_reply)
         try:
-            await self.send(RpcMessage(request=request))
+            # The peer may read this only after this side read more of its messages.
+            with promise.expected():
+                await self.send(RpcMessage(request=request))
         except BaseException:
             self.clear_saved_call(call_id)
             raise

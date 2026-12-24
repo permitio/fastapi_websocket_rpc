@@ -21,6 +21,7 @@ from fastapi_websocket_rpc.schemas import RpcResponse
 from tests.channel_test import Socket
 
 if TYPE_CHECKING:
+    from fastapi_websocket_rpc.schemas import RpcMessage
     from tests.conftest import Server
 
 BURST = 5000
@@ -156,18 +157,59 @@ async def test_reading_pauses_while_the_backlog_is_full(monkeypatch: pytest.Monk
     await asyncio.wait_for(serving, 3)
 
 
-async def test_reading_pauses_although_a_reply_was_not_collected(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("answered", [True, False])
+async def test_reading_pauses_until_something_waits_for_the_reply(
+    monkeypatch: pytest.MonkeyPatch, *, answered: bool
 ) -> None:
     monkeypatch.setattr(rpc_channel, "PAUSE_READING_BYTES", 100_000)
     socket = ScriptedSocket(count=50, size=10_000)
     channel = RpcChannel(Worker(), socket)
-    await channel.async_call("anything", call_id="1")
-    await channel.on_response(RpcResponse(result="", result_type="str", call_id="1"))
+    promise = await channel.async_call("anything", call_id="1")
+    if answered:
+        await channel.on_response(RpcResponse(result="", result_type="str", call_id="1"))
     serving = asyncio.create_task(channel.serve())
     await _settle()
     assert 10 <= socket.delivered <= 12
-    assert channel.get_saved_response("1").result == ""
+    waiting = asyncio.create_task(promise.wait())
+    await _settle()
+    assert waiting.done() == answered
+    assert (socket.delivered == 50) == (not answered)
+    await channel.close()
+    await asyncio.wait_for(asyncio.gather(serving, waiting), 3)
+
+
+async def test_reading_pauses_again_after_a_wait_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rpc_channel, "PAUSE_READING_BYTES", 100_000)
+    socket = ScriptedSocket(count=50, size=10_000)
+    channel = RpcChannel(Worker(), socket)
+    promise = await channel.async_call("anything")
+    waiting = asyncio.create_task(promise.wait())
+    await asyncio.sleep(0)
+    waiting.cancel()
+    await asyncio.wait([waiting])
+    serving = asyncio.create_task(channel.serve())
+    await _settle()
+    assert 10 <= socket.delivered <= 12
+    await channel.close()
+    await asyncio.wait_for(serving, 3)
+
+
+async def test_reading_goes_on_while_a_call_waits_for_its_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FullSocket(ScriptedSocket):
+        @override
+        async def send(self, msg: RpcMessage) -> None:
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(rpc_channel, "PAUSE_READING_BYTES", 100_000)
+    methods, socket = Worker(), FullSocket(count=50, size=10_000)
+    methods.ask_peer.set()
+    methods.resume.set()
+    channel = RpcChannel(methods, socket)
+    serving = asyncio.create_task(channel.serve())
+    await _settle()
+    assert socket.delivered == 50
     await channel.close()
     await asyncio.wait_for(serving, 3)
 
