@@ -518,7 +518,7 @@ class WebSocketRpcClient:
             self._connecting = None
 
     async def __aexit__(
-        self, _type: object, error: BaseException | None, _traceback: object
+        self, _type: object = None, error: BaseException | None = None, _traceback: object = None
     ) -> None:
         if isinstance(error, asyncio.CancelledError):
             await self._abort()

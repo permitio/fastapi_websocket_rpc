@@ -225,6 +225,17 @@ async def test_cancelling_a_connected_client_ends_at_once(handler: Handler, wait
         assert disconnected == [client.channel]
 
 
+async def test_leaving_the_context_by_hand_takes_no_arguments() -> None:
+    async def answer(ws: ServerConnection) -> None:
+        await answer_ping(ws)
+        await ws.wait_closed()
+
+    async with rpc_peer(answer) as uri, asyncio.timeout(AT_ONCE):
+        client = await WebSocketRpcClient(uri, retry_config=False).__aenter__()
+        await client.__aexit__()
+        assert client.channel.isClosed()
+
+
 @both_handlers
 async def test_waiting_on_the_reader_ends_when_another_task_closes(handler: Handler) -> None:
     async def answer(ws: ServerConnection) -> None:
