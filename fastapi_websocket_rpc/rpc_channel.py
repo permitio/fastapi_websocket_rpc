@@ -597,7 +597,7 @@ class RpcChannel:
             while not _is_cancelled():
                 await self._dispatch(await self._backlog.get())
                 # Quick requests may never suspend. Let the reader and other tasks run.
-                if loop.time() >= turn_ends or self._is_over():
+                if loop.time() >= turn_ends:
                     await asyncio.sleep(0)
                     turn_ends = loop.time() + TURN_SECONDS
         except RpcChannelClosedException:
