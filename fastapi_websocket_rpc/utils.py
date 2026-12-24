@@ -32,7 +32,7 @@ class RandomUtils:
     @staticmethod
     def random_datetime(start: datetime | None = None, end: datetime | None = None) -> datetime:
         """Choose a random timestamp in [start, end), defaulting to the next day."""
-        start = start or datetime.now(UTC)
+        start = start or datetime.now(end.tzinfo if end else UTC)
         end = end or start + timedelta(days=1)
         seconds = int((end - start).total_seconds())
         if seconds <= 0:

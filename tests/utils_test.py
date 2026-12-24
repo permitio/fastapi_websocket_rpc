@@ -18,6 +18,14 @@ def test_random_ids_and_date_bounds() -> None:
         RandomUtils.random_datetime(start, start)
 
 
+def test_random_date_follows_the_time_zone_of_the_only_bound() -> None:
+    for zone in (None, UTC):
+        now = datetime.now(zone)
+        end = now + timedelta(hours=1)
+        assert now <= RandomUtils.random_datetime(end=end) < end
+        assert now <= RandomUtils.random_datetime(start=now) < now + timedelta(days=1)
+
+
 def test_name_conversion_and_request_parsing() -> None:
     assert StringUtils.convert_camelcase_to_underscore("RPCServer") == "rpc_server"
     assert StringUtils.convert_camelcase_to_underscore("RPCServer", lower=False) == "RPC_SERVER"
