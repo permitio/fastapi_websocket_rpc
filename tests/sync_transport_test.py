@@ -187,3 +187,21 @@ async def test_pings_can_be_turned_off(monkeypatch: pytest.MonkeyPatch) -> None:
         assert not peer.reached.is_set()
         reading.cancel()
         await transport.close()
+
+
+async def test_closing_transport_sends_no_ping(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(websocket_rpc_client, "CLOSE_TIMEOUT", 0.4)
+    pings = 0
+
+    class CountingWebSocket(WebSocket):
+        @override
+        def ping(self, payload: str | bytes = "") -> None:
+            nonlocal pings
+            pings += 1
+            super().ping(payload)
+
+    transport = ProxyEnabledWebSocketClientHandler()
+    async with mute_peer(handshake=True) as peer:
+        await transport.connect(peer.uri, ping_interval=0.1, class_=CountingWebSocket)
+        await transport.close()
+    assert pings == 0

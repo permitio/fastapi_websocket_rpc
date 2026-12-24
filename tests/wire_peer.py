@@ -166,6 +166,10 @@ class PeerMethods(ResultMethods, RpcUtilityMethods):
         self.recorded.append(number)
         return number
 
+    async def sleep(self, seconds: float) -> bool:
+        await asyncio.sleep(seconds)
+        return True
+
     async def recorded_numbers(self) -> list[int]:
         return self.recorded
 
@@ -278,7 +282,19 @@ async def keep_alive(client: WebSocketRpcClient) -> object:
 
 
 async def slow_on_connect(client: WebSocketRpcClient) -> object:
-    return (await client.other.echo(text="connected")).result
+    methods = cast("PeerMethods", client.channel.methods)
+    return [methods.saved, (await client.other.echo(text="connected")).result]
+
+
+async def keep_alive_during_slow_on_connect(client: WebSocketRpcClient) -> object:
+    await asyncio.sleep(0.6)
+    closed = client.channel.isClosed()
+    return [closed, (await client.call("echo", {"text": "ready"}, timeout=None)).result]
+
+
+async def keep_alive_during_slow_method(client: WebSocketRpcClient) -> object:
+    result = (await client.call("sleep", {"seconds": 0.8}, timeout=None)).result
+    return [result, (await client.other.echo(text="still open")).result]
 
 
 async def channel_ids(client: WebSocketRpcClient) -> object:
@@ -355,6 +371,8 @@ SCENARIOS: "dict[str, Callable[[WebSocketRpcClient], Awaitable[object]]]" = {
         nested_on_client,
         keep_alive,
         slow_on_connect,
+        keep_alive_during_slow_on_connect,
+        keep_alive_during_slow_method,
         channel_ids,
         client_burst,
         server_burst,
@@ -385,16 +403,26 @@ async def run_client(options: argparse.Namespace) -> object:
                 print("connected", flush=True)
                 await client.channel.wait_until_closed()
         return "reconnected"
-    if options.scenario == "slow_on_connect":
+    if "slow_on_connect" in options.scenario:
         WebSocketRpcClient.WAIT_FOR_INITIAL_CONNECTION = 0.05
+    if options.scenario == "slow_on_connect":
+        settings["on_connect"] = [save_echo]
+    if options.scenario.startswith("keep_alive"):
+        settings["keep_alive"] = 0.02
+    if options.scenario.startswith("keep_alive_during"):
+        settings["default_response_timeout"] = 0.1
     async with WebSocketRpcClient(
         options.uri,
         PeerMethods(),
         retry_config=False,
-        keep_alive=0.02 if options.scenario == "keep_alive" else 0,
         **settings,
     ) as client:
         return await SCENARIOS[options.scenario](client)
+
+
+async def save_echo(channel: "RpcChannel") -> None:
+    reply = await channel.other.echo(text="from on_connect")
+    cast("PeerMethods", channel.methods).saved = reply.result
 
 
 async def save_peer_id(channel: "RpcChannel") -> None:

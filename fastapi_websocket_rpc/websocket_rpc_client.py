@@ -61,6 +61,8 @@ PING_TIMEOUT = 20
 CLOSE_TIMEOUT = 3
 SEND_CLOSE_TIMEOUT = 0.2
 NORMAL_CLOSE_CODES = {CloseCode.NORMAL_CLOSURE, CloseCode.GOING_AWAY, CloseCode.NO_STATUS_RCVD}
+# For a keep-alive ping of a client without a response timeout.
+KEEP_ALIVE_TIMEOUT = 60
 
 # The reader task that runs the current method or callback.
 _reading: ContextVar[asyncio.Task[Any] | None] = ContextVar("_reading", default=None)
@@ -272,6 +274,8 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         """End the connection when the peer sends nothing after a ping."""
         while True:
             await asyncio.sleep(interval)
+            if self.close_code is not None:
+                return
             self._heard.clear()
             await self._in_thread(self._send_ping, connection)
             try:
@@ -551,12 +555,15 @@ class WebSocketRpcClient:
             default the client tries until it connects, except after HTTP 401 or 403. An
             error in the configuration always ends the attempts.
         default_response_timeout: Seconds a call waits for its reply, None for no limit.
+            A keep-alive ping always has one.
         on_connect: Callbacks for a new connection. One that fails ends the attempt.
         on_disconnect: Callbacks that run once when a connection ended.
         on_error: Callbacks for the error of a failed message, which they also take.
         keep_alive: Seconds between RPC pings, 0 for none. The connection closes when the
-            server does not answer one within default_response_timeout. While other calls
-            wait for their replies it stays open, because a server of 0.1.x answers in order.
+            server does not answer one within default_response_timeout, or within 60 seconds
+            if that is None or if the server has not answered any ping yet. While other calls
+            wait for their replies it stays open, because a server of 0.1.x answers in order,
+            unless the ping cannot even be sent in that time.
         serializing_socket_cls: Encodes and decodes the messages on top of the transport.
         websocket_client_handler_cls: Transport, WebSocketsClientHandler by default.
         **kwargs: Options for the connect call of the transport's library, such as
@@ -606,6 +613,7 @@ class WebSocketRpcClient:
         self._channel: RpcChannel | None = None
         self._connecting: asyncio.Task[Self] | None = None
         self._misconfigured = False
+        self._server_is_starting = False
 
     @property
     def channel(self) -> RpcChannel:
@@ -804,13 +812,16 @@ class WebSocketRpcClient:
     async def _check_server(self) -> None:
         """Raise TimeoutError if the server does not answer a ping and runs no call either."""
         limit = self.channel.default_response_timeout
-        deadline = None if limit is None else asyncio.get_running_loop().time() + limit
+        if limit is None or self._server_is_starting:
+            limit = max(limit or 0, KEEP_ALIVE_TIMEOUT)
+        deadline = asyncio.get_running_loop().time() + limit
         calls_wait = self._calls_wait()
         async with asyncio.timeout_at(deadline):
             ping = await self.channel.async_call("_ping_")
         try:
             async with asyncio.timeout_at(deadline):
                 _check_pong(await self.channel.wait_for_response(ping, timeout=None))
+            self._server_is_starting = False
         except TimeoutError:
             # A server of 0.1.x answers after the calls that came before. The pings of the
             # transport find one that is gone.
@@ -825,11 +836,13 @@ class WebSocketRpcClient:
 
         It answers after its on_connect callbacks, which may take longer than that.
         """
+        self._server_is_starting = False
         limit = self.WAIT_FOR_INITIAL_CONNECTION * self.MAX_CONNECTION_ATTEMPTS
         try:
             async with asyncio.timeout(limit):
                 await self._ping(timeout=None)
         except TimeoutError:
+            self._server_is_starting = True
             get_logger("RPC_CLIENT").warning("The server has not answered the first RPC ping yet")
 
     async def ping(self) -> RpcResponse[Any]:

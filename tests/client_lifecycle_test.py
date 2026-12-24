@@ -682,3 +682,23 @@ async def test_websocket_client_drops_a_peer_that_ignores_the_close(
         async with asyncio.timeout(AT_ONCE):
             await client.close()
             await peer.closed.wait()
+
+
+async def test_on_connect_of_the_client_may_call_a_server_that_is_not_ready(
+    run_server: Server,
+) -> None:
+    async def slow(_channel: RpcChannel) -> None:
+        await asyncio.sleep(HurriedClient.WAIT_FOR_INITIAL_CONNECTION * 8)
+
+    async def call(channel: RpcChannel) -> None:
+        replies.append((await channel.other.echo(text="hello")).result)
+
+    replies: list[str] = []
+    app = FastAPI()
+    WebsocketRPCEndpoint(RpcUtilityMethods(), on_connect=[slow]).register_route(app)
+    async with (
+        run_server(app) as uri,
+        HurriedClient(uri, retry_config=False, on_connect=[call]) as client,
+    ):
+        assert replies == ["hello"]
+        assert not client.channel.isClosed()

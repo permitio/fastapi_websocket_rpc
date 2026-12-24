@@ -105,6 +105,7 @@ def test_binary_frames(pythons: tuple[str, str]) -> None:
     [
         ("callbacks", "back"),
         ("keep_alive", False),
+        ("keep_alive_during_slow_method", [True, "still open"]),
         ("channel_ids", [True, True]),
         ("client_burst", [list(range(500))] * 2),
         ("server_burst", [list(range(500))] * 2),
@@ -119,7 +120,9 @@ def test_scenario(pythons: tuple[str, str], scenario: str, expected: object) -> 
 def test_slow_on_connect(pythons: tuple[str, str]) -> None:
     server, client = pythons
     with running_server(server, "--connect-seconds", "1") as (uri, _):
-        assert run_client(client, "slow_on_connect", uri) == "connected"
+        assert run_client(client, "slow_on_connect", uri) == ["from on_connect", "connected"]
+        end = run_client(client, "keep_alive_during_slow_on_connect", uri)
+        assert end == [False, "ready"]
 
 
 def test_nested_calls(released_python: str) -> None:
