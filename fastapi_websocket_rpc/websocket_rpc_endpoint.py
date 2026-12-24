@@ -183,8 +183,17 @@ class WebsocketRPCEndpoint:
             websocket: FastAPI WebSocket to accept.
             client_id: Optional client identifier for the context of the channel.
             **kwargs: channel_id and default_response_timeout are options of RpcChannel.
-                Any other name is a value for its context.
+                Any other name is a value for its context, except the reserved methods,
+                socket and sync_channel_id.
+
+        Raises:
+            TypeError: A context value has a reserved name. The connection is not accepted.
         """
+        for name in ("methods", "socket", "sync_channel_id"):
+            if name in kwargs:
+                raise TypeError(
+                    f"main_loop cannot use {name} as a context name. RpcChannel reserves it."
+                )
         try:
             await self.manager.connect(websocket)
         except WebSocketDisconnect:

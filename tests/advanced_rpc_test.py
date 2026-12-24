@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 from fastapi import FastAPI, WebSocket
+from websockets.asyncio.client import connect
+from websockets.exceptions import InvalidStatus
 
 from fastapi_websocket_rpc import (
     NoResponse,
@@ -87,3 +89,23 @@ async def test_endpoint_limits_the_wait_of_a_server_method(run_server: Server, r
         ) as client,
     ):
         assert (await client.other.ask_the_client()).result == "gave up"
+
+
+@pytest.mark.parametrize("name", ["methods", "socket", "sync_channel_id"])
+async def test_main_loop_refuses_a_reserved_context_name(run_server: Server, name: str) -> None:
+    endpoint = WebsocketRPCEndpoint()
+    errors: list[str] = []
+    app = FastAPI()
+
+    @app.websocket("/ws")
+    async def serve(websocket: WebSocket) -> None:
+        try:
+            await endpoint.main_loop(websocket, **{name: "value"})
+        except TypeError as error:
+            errors.append(str(error))
+
+    async with run_server(app) as uri:
+        with pytest.raises(InvalidStatus):
+            await connect(uri)
+    assert errors == [f"main_loop cannot use {name} as a context name. RpcChannel reserves it."]
+    assert endpoint.manager.active_connections == []
