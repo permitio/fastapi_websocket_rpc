@@ -27,11 +27,14 @@ CONFIGURING_MODES = {LoggingModes.NO_LOGS, LoggingModes.UVICORN}
 
 
 class _UvicornHandler(logging.Handler):
-    """Pass records to the uvicorn logger, which gets its handlers when Uvicorn starts."""
+    """Pass records to the uvicorn.error logger, which writes them where Uvicorn logs.
+
+    It or its parent gets the handlers when Uvicorn or its Gunicorn worker starts.
+    """
 
     @override
     def emit(self, record: logging.LogRecord) -> None:
-        logging.getLogger("uvicorn").handle(record)
+        logging.getLogger("uvicorn.error").handle(record)
 
 
 class LoggingConfig:

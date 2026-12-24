@@ -139,9 +139,11 @@ def test_simple_mode_undoes_the_mode_before(
     assert caplog.messages == ["visible"]
 
 
+# The Gunicorn worker of Uvicorn sets the handlers of uvicorn.error alone.
+@pytest.mark.parametrize("name", ["uvicorn", "uvicorn.error"])
 @pytest.mark.usefixtures("namespace")
 def test_uvicorn_mode_uses_handlers_that_uvicorn_adds_later(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     messages: list[str] = []
 
@@ -151,7 +153,7 @@ def test_uvicorn_mode_uses_handlers_that_uvicorn_adds_later(
             messages.append(record.getMessage())
 
     LoggingConfig().set_mode(LoggingModes.UVICORN)
-    monkeypatch.setattr(logging.getLogger("uvicorn"), "handlers", [Handler()])
+    monkeypatch.setattr(logging.getLogger(name), "handlers", [Handler()])
     logging.getLogger("fastapi_ws_rpc.test").info("visible")
     logging.getLogger("fastapi_ws_rpc.test").debug("below the level")
     assert messages == ["visible"]
