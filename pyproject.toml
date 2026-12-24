@@ -1,5 +1,5 @@
 [build-system]
-requires = ["uv_build==0.13.15"]
+requires = ["uv_build==0.13.17"]
 build-backend = "uv_build"
 
 [project]
@@ -18,7 +18,7 @@ classifiers = [
     "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
 ]
 dependencies = [
-    "fastapi>=0.168.1,<1",
+    "fastapi>=0.168.2,<1",
     "pydantic>=2.14.4,<3",
     "tenacity>=9.2.1,<10",
     "typing-extensions>=4.16.0,<5",
@@ -42,8 +42,8 @@ dev = [
     "pytest-timeout==2.4.0",
     "ruff==0.17.7",
     "ty==1.4.0",
-    "uv==0.13.15",
-    "uvicorn==0.57.0",
+    "uv==0.13.17",
+    "uvicorn==0.58.0",
 ]
 
 [tool.uv]
