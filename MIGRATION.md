@@ -92,6 +92,8 @@ sends the same headers and cookies to every target.
   effect.
 - `OnConnectCallback`, `OnDisconnectCallback` and `OnErrorCallback` are types, no longer
   functions.
+- The parameter `coros` of the `register_*_handler` methods of `RpcChannel` is now
+  `callbacks`, as on the endpoint. Calls that pass it by position stay the same.
 - `EXPOSED_BUILT_IN_METHODS` is a `frozenset`, so you cannot add methods to it.
 - The retry predicate of `websocket_rpc_client` for HTTP 401 and 403 is private. Read it from
   `WebSocketRpcClient.DEFAULT_RETRY_CONFIG["retry"]`.

@@ -584,22 +584,24 @@ class RpcChannel:
                 f"An RPC error callback failed {describe_error(failure)}"
             )
 
-    def register_connect_handler(self, coros: Iterable[OnConnectCallback] | None = None) -> None:
+    def register_connect_handler(
+        self, callbacks: Iterable[OnConnectCallback] | None = None
+    ) -> None:
         """Register callbacks for a new connection."""
-        if coros is not None:
-            self._connect_handlers.extend(coros)
+        if callbacks is not None:
+            self._connect_handlers.extend(callbacks)
 
     def register_disconnect_handler(
-        self, coros: Iterable[OnDisconnectCallback] | None = None
+        self, callbacks: Iterable[OnDisconnectCallback] | None = None
     ) -> None:
         """Register callbacks for channel closure."""
-        if coros is not None:
-            self._disconnect_handlers.extend(coros)
+        if callbacks is not None:
+            self._disconnect_handlers.extend(callbacks)
 
-    def register_error_handler(self, coros: Iterable[OnErrorCallback] | None = None) -> None:
+    def register_error_handler(self, callbacks: Iterable[OnErrorCallback] | None = None) -> None:
         """Register callbacks for errors while processing a message."""
-        if coros is not None:
-            self._error_handlers.extend(coros)
+        if callbacks is not None:
+            self._error_handlers.extend(callbacks)
 
     async def on_handler_event(
         self, handlers: Iterable[Callable[..., Awaitable[object]]], *args: object, **kwargs: object

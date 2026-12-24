@@ -120,3 +120,10 @@ async def call_with_typed_arguments(
     await client.call("add", operands)
     await client.channel.call("add", numbers)
     await client.channel.async_call("add", numbers)
+
+
+def add_callbacks(endpoint: WebsocketRPCEndpoint, channel: RpcChannel) -> None:
+    for target in (endpoint, channel):
+        target.register_connect_handler(callbacks=connect_callbacks)
+        target.register_disconnect_handler(callbacks=disconnect_callbacks)
+        target.register_error_handler(callbacks=error_callbacks)
