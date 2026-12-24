@@ -546,7 +546,9 @@ class WebSocketRpcClient:
                 if task is not None and task is not asyncio.current_task()
             ]
             self.cancel_tasks()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            # The reader may run the caller, and waits for it. A cancelled gather would go on
+            # waiting for the reader, a cancelled wait ends.
+            await asyncio.wait({asyncio.gather(*tasks, return_exceptions=True)})
 
     def cancel_tasks(self) -> None:
         """Stop keep-alive and reader tasks."""

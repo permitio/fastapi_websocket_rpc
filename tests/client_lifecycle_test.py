@@ -14,6 +14,7 @@ from websockets.utils import accept_key
 from fastapi_websocket_rpc import (
     ProxyEnabledWebSocketClientHandler,
     RpcChannel,
+    RpcMethodsBase,
     WebSocketRpcClient,
     WebSocketsClientHandler,
 )
@@ -424,6 +425,51 @@ async def test_disconnect_callback_can_close_the_client(handler: Handler, closed
         )
         async with asyncio.timeout(AT_ONCE), client:
             await closed.wait()
+
+
+@both_handlers
+@pytest.mark.parametrize("caller", ["method", "error callback"])
+async def test_closing_the_client_from_its_reader_ends(handler: Handler, caller: str) -> None:
+    connected = asyncio.Event()
+    ended = asyncio.Event()
+
+    async def close_client() -> None:
+        try:
+            await client.close()
+        finally:
+            ended.set()
+
+    class Methods(RpcMethodsBase):
+        async def stop(self) -> None:
+            await close_client()
+
+    async def on_error(_channel: RpcChannel, _error: Exception) -> None:
+        await close_client()
+
+    async def answer(ws: ServerConnection) -> None:
+        await answer_ping(ws)
+        await connected.wait()
+        await ws.send('{"request":{"method":"stop"}}' if caller == "method" else "malformed")
+        await ws.wait_closed()
+
+    async with rpc_peer(answer) as uri:
+        client = WebSocketRpcClient(
+            uri,
+            Methods(),
+            on_error=[on_error],
+            retry_config=False,
+            keep_alive=60,
+            websocket_client_handler_cls=handler,
+        )
+        before = asyncio.all_tasks()
+        async with asyncio.timeout(AT_ONCE), client:
+            connected.set()
+            await ended.wait()
+        assert client.channel.isClosed()
+        ending = {task for task in asyncio.all_tasks() - before if "client" in repr(task)}
+        if ending:
+            _, pending = await asyncio.wait(ending, timeout=AT_ONCE)
+            assert pending == set()
 
 
 @both_handlers
