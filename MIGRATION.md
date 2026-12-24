@@ -54,6 +54,8 @@ sends the same headers and cookies to every target.
 - An error in the configuration ends the attempts and is raised at once: a URI that is not
   valid, an unknown connection option such as `extra_headers`, or a missing extra. In 0.1.29
   the client tried again forever.
+- Both transports raise `websockets.exceptions.InvalidURI` for a URI that is not valid. In
+  0.1.29 the `websocket-client` transport raised `ValueError`.
 - With the `websocket-client` transport, `timeout` limits only the opening handshake, by
   default to 10 seconds. In 0.1.29 there was no default, and the option also ended the
   reader of a connection that was idle for that long.
