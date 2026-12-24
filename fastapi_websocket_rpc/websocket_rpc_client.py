@@ -384,9 +384,10 @@ class WebSocketRpcClient:
         self._keep_alive_interval = keep_alive
         self.default_response_timeout = default_response_timeout
         self.retry_config = retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
-        self._on_disconnect = on_disconnect
-        self._on_connect = on_connect
-        self._on_error = on_error
+        # Every connection attempt registers them again.
+        self._on_disconnect = list(on_disconnect or [])
+        self._on_connect = list(on_connect or [])
+        self._on_error = list(on_error or [])
         self._serializing_socket_cls = serializing_socket_cls
         self._websocket_client_handler_cls = websocket_client_handler_cls
         self.ws: SimpleWebSocket[RpcMessage, object] | None = None

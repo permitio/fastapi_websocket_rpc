@@ -402,6 +402,26 @@ async def test_call_after_the_peer_left_raises_channel_closed(handler: Handler) 
                     await client.call("echo")
 
 
+async def test_every_attempt_runs_the_callbacks_of_an_iterator() -> None:
+    connected = 0
+
+    async def on_connect(_channel: RpcChannel) -> None:
+        nonlocal connected
+        connected += 1
+        if connected == 1:
+            raise LookupError
+
+    async def answer(ws: ServerConnection) -> None:
+        await answer_ping(ws)
+        await ws.wait_closed()
+
+    async with (
+        rpc_peer(answer) as uri,
+        WebSocketRpcClient(uri, on_connect=iter([on_connect]), retry_config={"wait": wait_none()}),
+    ):
+        assert connected == 2
+
+
 async def test_ping_keeps_its_wire_format() -> None:
     received = asyncio.get_running_loop().create_future()
 
