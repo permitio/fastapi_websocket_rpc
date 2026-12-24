@@ -35,6 +35,10 @@ PAUSE_READING_BYTES = 16 * 1024 * 1024
 MAX_BACKLOG_BYTES = 128 * 1024 * 1024
 
 
+# Released peers receive this name for every string annotation and for types without a name.
+UNKNOWN_TYPE = "unknown-type"
+
+
 class DEFAULT_TIMEOUT:
     """Use the channel timeout, distinct from None, which disables deadlines."""
 
@@ -118,6 +122,14 @@ class RpcCaller:
         if self._method_names is not None and name not in self._method_names:
             raise AttributeError(name)
         return RpcProxy(self._channel, name)
+
+
+def _return_annotation(method: Callable[..., object]) -> object:
+    try:
+        return signature(method).return_annotation
+    except NameError:
+        # Python 3.14 evaluates annotations here, and TYPE_CHECKING-only names are missing.
+        return UNKNOWN_TYPE
 
 
 OnConnectCallback = Callable[["RpcChannel"], Awaitable[object]]
@@ -253,7 +265,7 @@ class RpcChannel:
 
     def get_return_type(self, method: Callable[..., object]) -> object:
         """Resolve the method's annotated return type, defaulting to text."""
-        annotation = signature(method).return_annotation
+        annotation = _return_annotation(method)
         if annotation is Signature.empty:
             return str
         if not isinstance(annotation, str):
@@ -572,7 +584,11 @@ class RpcChannel:
         response = RpcResponse(
             call_id=message.call_id,
             result=validated,
-            result_type=getattr(result_type, "__name__", "unknown-type"),
+            result_type=(
+                UNKNOWN_TYPE
+                if isinstance(_return_annotation(method), str)
+                else getattr(result_type, "__name__", UNKNOWN_TYPE)
+            ),
         )
         await self.send(RpcMessage(response=response))
 

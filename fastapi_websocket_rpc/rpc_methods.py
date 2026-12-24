@@ -1,9 +1,8 @@
-from __future__ import annotations
-
+# Peers receive the names of these return types, so this module must not postpone annotations.
 import copy
 import os
 import sys
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Any, Self
 
 from pydantic import BaseModel, Field
 
@@ -19,15 +18,24 @@ class NoResponse:
 
 
 class RpcMethodsBase:
-    """Base class for methods exposed on a per-connection copy of this object."""
+    """Base class for methods exposed on a per-connection copy of this object.
 
-    _channel: RpcChannel | None = None
+    The return annotation of a method decides its reply. Pydantic validates the returned
+    value against it and `result_type` carries its name. Without an annotation, or with
+    `-> str`, the peer receives `str(value)`, so `None` arrives as `"None"`. A string
+    annotation, including every annotation under `from __future__ import annotations`,
+    validates in the same way and is named `"unknown-type"`. One that cannot be resolved
+    at run time sends the value unchanged. A value that does not match ends the
+    connection. Return `NoResponse` to send no reply.
+    """
 
-    def _set_channel_(self, channel: RpcChannel) -> None:
+    _channel: "RpcChannel | None" = None
+
+    def _set_channel_(self, channel: "RpcChannel") -> None:
         self._channel = channel
 
     @property
-    def channel(self) -> RpcChannel:
+    def channel(self) -> "RpcChannel":
         """Return the bound channel when invoked on a connection."""
         if self._channel is None:
             raise RuntimeError("RPC methods must be bound to a channel before calling peers.")
@@ -66,7 +74,7 @@ class RpcUtilityMethods(RpcMethodsBase):
         promise = await self.channel.async_call(method_name, args=args)
         return promise.call_id
 
-    async def get_response(self, call_id: str = "") -> object:
+    async def get_response(self, call_id: str = "") -> Any:  # noqa: ANN401 - peers receive this name.
         """Collect a previously completed callback response by ID."""
         response = self.channel.get_saved_response(call_id)
         self.channel.clear_saved_call(call_id)
