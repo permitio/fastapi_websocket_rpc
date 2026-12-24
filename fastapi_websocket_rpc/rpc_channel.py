@@ -8,7 +8,14 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iter
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from functools import cached_property, partial
-from inspect import Signature, getmembers, isfunction, ismethod, signature
+from inspect import (
+    Signature,
+    getattr_static,
+    getmembers,
+    isfunction,
+    ismethod,
+    signature,
+)
 from sys import getsizeof
 from typing import TYPE_CHECKING, Any, NoReturn, get_type_hints
 from weakref import WeakKeyDictionary
@@ -785,7 +792,10 @@ class RpcChannel:
         name = message.method
         if name.startswith("_") and name not in EXPOSED_BUILT_IN_METHODS:
             return
-        method = getattr(self.methods, name, None)
+        # Looking a property up would run it.
+        defined = getattr_static(type(self.methods), name, None)
+        is_property = isinstance(defined, property | cached_property)
+        method = None if is_property else getattr(self.methods, name, None)
         function = _without_partial(method)
         if method is None or not (isfunction(function) or ismethod(function)):
             raise UnknownMethodException("The requested RPC method is not available.")

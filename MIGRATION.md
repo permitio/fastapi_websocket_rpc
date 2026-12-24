@@ -139,7 +139,8 @@ one warning. It has the type of the error, the method and the line of your code,
 or a traceback. Use an `on_error` callback to get the exception of a method.
 
 Only functions and methods of the methods object answer calls, also in a `functools.partial`.
-A class or another callable object there is an unknown method, also if a decorator made it.
+A class or another callable object there is an unknown method, also if a decorator made it,
+and so is a property, which does not run.
 
 As in 0.1.29, a pydantic `ValidationError` of a method leaves the connection open. This is
 also what a result that does not match its return annotation raises. The caller gets no

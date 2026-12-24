@@ -211,6 +211,43 @@ async def test_other_attributes_are_unknown_methods(name: str) -> None:
     assert channel.close_code == 1008
 
 
+@pytest.mark.parametrize("name", ["computed", "computed_once"])
+async def test_property_is_an_unknown_method_and_does_not_run(name: str) -> None:
+    runs: list[str] = []
+
+    class Methods(RpcMethodsBase):
+        @property
+        def computed(self) -> Callable[..., Awaitable[int]]:
+            runs.append("computed")
+            return _double
+
+        @functools.cached_property
+        def computed_once(self) -> Callable[..., Awaitable[int]]:
+            runs.append("computed_once")
+            return _double
+
+    channel = RpcChannel(Methods(), Socket())
+    with pytest.raises(UnknownMethodException):
+        await channel.on_message({"request": {"method": name, "arguments": {"second": 2}}})
+    assert runs == []
+    assert channel.close_code == 1008
+
+
+async def test_methods_found_by_getattr_answer() -> None:
+    class Methods(RpcMethodsBase):
+        def __getattr__(self, name: str) -> Callable[..., Awaitable[int]]:
+            if name != "found":
+                raise AttributeError(name)
+            return _double
+
+    transport = Socket()
+    channel = RpcChannel(Methods(), transport)
+    await channel.on_message({"request": {"method": "found", "arguments": {"second": 2}}})
+    assert [message.response.result for message in transport.sent if message.response] == [3]
+    with pytest.raises(UnknownMethodException):
+        await channel.on_message({"request": {"method": "missing"}})
+
+
 async def test_malformed_message_closes_the_channel() -> None:
     errors: list[Exception] = []
     channel = RpcChannel(RpcMethodsBase(), Socket())
