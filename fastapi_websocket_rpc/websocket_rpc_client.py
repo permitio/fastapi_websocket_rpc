@@ -181,7 +181,20 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
         self._threads = ThreadPoolExecutor(3, thread_name_prefix="rpc-websocket")
         self._released = False
         limit = connect_kwargs.pop("timeout", OPEN_TIMEOUT)
-        socket_class = connect_kwargs.pop("class_", self._client.WebSocket)
+        try:
+            # The timeout of websocket-client starts again with every read.
+            async with asyncio.timeout(limit):
+                self._websocket = await self._open(uri, limit, connect_kwargs)
+        except (TimeoutError, self._client.WebSocketTimeoutException) as error:
+            raise TimeoutError("timed out during opening handshake") from error
+        finally:
+            if self._websocket is None:
+                self._release()
+
+    async def _open(
+        self, uri: str, limit: float | None, options: dict[str, Any]
+    ) -> websocket.WebSocket:
+        socket_class = options.pop("class_", self._client.WebSocket)
         opening: list[websocket.WebSocket] = []
         abandoned = Event()
         lock = Lock()
@@ -200,7 +213,7 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
 
         def open_connection() -> websocket.WebSocket:
             connection = self._client.create_connection(
-                uri, timeout=limit, class_=OpeningWebSocket, **connect_kwargs
+                uri, timeout=limit, class_=OpeningWebSocket, **options
             )
             connection.settimeout(None)
             with lock:
@@ -208,28 +221,17 @@ class ProxyEnabledWebSocketClientHandler(SimpleWebSocket["Frame", "Frame"]):
                     connection.shutdown()
             return connection
 
-        async def open_or_abandon() -> websocket.WebSocket:
-            try:
-                return await self._in_thread(open_connection)
-            except asyncio.CancelledError:
-                # The thread cannot be cancelled: end its handshake, or the connection it opened.
-                with lock:
-                    abandoned.set()
-                    for connection in opening:
-                        _wake_reader(connection)
-                        if connection.connected:
-                            connection.shutdown()
-                raise
-
         try:
-            # The timeout of websocket-client starts again with every read.
-            async with asyncio.timeout(limit):
-                self._websocket = await open_or_abandon()
-        except (TimeoutError, self._client.WebSocketTimeoutException) as error:
-            raise TimeoutError("timed out during opening handshake") from error
-        finally:
-            if self._websocket is None:
-                self._release()
+            return await self._in_thread(open_connection)
+        except asyncio.CancelledError:
+            # The thread cannot be cancelled: end its handshake, or the connection it opened.
+            with lock:
+                abandoned.set()
+                for connection in opening:
+                    _wake_reader(connection)
+                    if connection.connected:
+                        connection.shutdown()
+            raise
 
     @override
     async def send(self, msg: Frame) -> None:
