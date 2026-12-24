@@ -58,7 +58,8 @@ async def test_unanswered_handshake_ends_after_the_timeout(
     async def trickle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         # Each byte arrives before the timeout of a single read.
         await reader.readuntil(b"\r\n\r\n")
-        while not reader.at_eof():
+        # A reset sets the exception and never the end of the stream.
+        while not (reader.at_eof() or reader.exception()):
             writer.write(b"H")
             await asyncio.sleep(0.05)
         released.set()
