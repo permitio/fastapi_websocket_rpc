@@ -269,3 +269,33 @@ async def test_serializer_that_fails_to_start_closes_the_socket(
         assert (peer.close_code, peer.close_reason) == (1011, "internal error")
     assert endpoint.manager.active_connections == []
     assert _warnings(caplog) == ["RPC connection failed (RuntimeError)"]
+
+
+async def test_serializer_that_fails_after_the_peer_left_is_logged_once(
+    run_server: Server, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(_transport: object) -> Socket:
+        raise RuntimeError("private detail")
+
+    app = FastAPI()
+    endpoint = WebsocketRPCEndpoint(serializing_socket_cls=broken)
+    accepted = asyncio.Event()
+    left = asyncio.Event()
+    outcome: asyncio.Future[object] = asyncio.Future()
+
+    @app.websocket("/ws")
+    async def route(websocket: WebSocket) -> None:
+        await websocket.accept()
+        accepted.set()
+        await left.wait()
+        serving = endpoint.main_loop(websocket)
+        outcome.set_result((await asyncio.gather(serving, return_exceptions=True))[0])
+
+    async with run_server(app) as uri, connect(uri) as peer:
+        await asyncio.wait_for(accepted.wait(), 3)
+        peer.transport.abort()
+        await asyncio.sleep(0.05)
+        left.set()
+        assert await asyncio.wait_for(outcome, 3) is None
+    assert endpoint.manager.active_connections == []
+    assert _warnings(caplog) == ["RPC connection failed (RuntimeError)"]

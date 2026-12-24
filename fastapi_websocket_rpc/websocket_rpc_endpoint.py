@@ -171,9 +171,9 @@ class WebsocketRPCEndpoint:
         except (WebSocketDisconnect, OSError):
             get_logger("RPC_ENDPOINT").debug("The peer left during the WebSocket handshake")
             return
+        transport = WebSocketSimplifier(websocket, frame_type=self._frame_type)
         channel = None
         try:
-            transport = WebSocketSimplifier(websocket, frame_type=self._frame_type)
             if client_id is not None:
                 kwargs["client_id"] = client_id
             channel = RpcChannel(
@@ -192,7 +192,7 @@ class WebsocketRPCEndpoint:
                 get_logger("RPC_ENDPOINT").warning(
                     f"RPC connection failed ({type(error).__name__})"
                 )
-                await websocket.close(INTERNAL_ERROR, "internal error")
+                await transport.close(INTERNAL_ERROR, "internal error")
         finally:
             if channel is None:
                 self.manager.disconnect(websocket)
