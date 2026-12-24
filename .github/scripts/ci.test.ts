@@ -22,6 +22,7 @@ interface Job {
   permissions?: Record<string, string>;
   'runs-on': string;
   'timeout-minutes': number;
+  strategy?: { matrix: { python: string[] } };
   steps: Step[];
 }
 
@@ -72,6 +73,15 @@ test('CI runs on all PRs and checks every job that can run on them', () => {
   assert.equal(gate.if, 'always()');
   assert.equal(alert.needs, 'gate');
   assert.deepEqual(gate.needs.toSorted(), Object.keys(jobs).toSorted());
+});
+
+test('CI tests each supported Python', () => {
+  const classifiers = readFileSync('pyproject.toml', 'utf8').matchAll(/Python :: (3\.\d+)"/gu);
+  const supported = Array.from(classifiers, ([, version]) => version);
+  assert.deepEqual(supported, ['3.11', '3.12', '3.13', '3.14']);
+  const matrix = validation.jobs['test']?.strategy?.matrix;
+  assert.ok(matrix);
+  for (const version of supported) assert.ok(matrix.python.includes(version ?? ''), version);
 });
 
 test('CI rejects failures, cancellations and unexpected skips', () => {
