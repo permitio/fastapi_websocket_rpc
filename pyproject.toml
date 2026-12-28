@@ -51,7 +51,7 @@ websocket-client = ["websocket-client>=1.9.2,<2"]
 dev = [
     "coverage==7.18.0",
     "pip-audit==2.10.1",
-    "prek==0.6.1",
+    "prek==0.6.2",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "pytest-timeout==2.4.0",
